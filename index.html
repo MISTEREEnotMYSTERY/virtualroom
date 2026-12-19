@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cosy Proximity Room</title>
+  <title>Virtual Room Map</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <style>
-    body{margin:0;background:#141820;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
+    body{margin:0;background:#11151c;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
     .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#cbd5e1;flex-wrap:wrap;justify-content:center;position:relative;z-index:10}
-    input{background:#1e2430;color:#f5f2eb;border:1px solid #475569;border-radius:8px;padding:7px 10px;width:125px}
+    input{background:#1b2230;color:#f5f2eb;border:1px solid #475569;border-radius:8px;padding:7px 10px;width:125px}
     button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;touch-action:none}
     button:disabled{background:#059669;cursor:default}
     button.on{background:#d97706}
     button.muted{background:#dc2626}
-    canvas{background:#1f2430;border:2px solid #334155;border-radius:14px;max-width:96vw;height:auto;touch-action:none;box-shadow:0 12px 30px rgba(0,0,0,.4)}
+    canvas{background:#181e29;border:2px solid #334155;border-radius:14px;max-width:96vw;height:auto;touch-action:none;box-shadow:0 12px 30px rgba(0,0,0,.45)}
   </style>
 </head>
 <body>
@@ -23,11 +23,12 @@
     <button id="micBtn" type="button">Enable Mic</button>
     <button id="muteBtn" type="button" disabled>Mute</button>
     <button id="lockBtn" type="button">Lock: Off</button>
+    <button id="zonesBtn" type="button" class="on">Zones: On</button>
     <span id="status">Connecting...</span>
   </div>
-  <canvas id="room" width="900" height="560"></canvas>
+  <canvas id="room" width="1024" height="576"></canvas>
   <div class="bar">
-    <input id="chatInput" type="text" maxlength="80" style="width:240px" placeholder="Say something in your corner..." />
+    <input id="chatInput" type="text" maxlength="80" style="width:240px" placeholder="Say something in this space..." />
     <button id="sendChatBtn" type="button">Send</button>
   </div>
   <div class="pad">
@@ -37,15 +38,20 @@
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-    const HEARING_RADIUS = 130, MOVE_MS = 250, MIN_DELTA = 6;
+    const HEARING_RADIUS = 115, MOVE_MS = 250, MIN_DELTA = 6;
 
-    // Cosy pockets: warm & cool colour palettes
+    // Normalized [x, y, w, h] on 0..1000 matching virtualroommap.png
     const ZONES = [
-      { id: 'hearth', name: 'Warm Hearth', x: 24, y: 24, w: 260, h: 210, fill: 'rgba(217,119,6,0.22)', stroke: 'rgba(251,191,36,0.55)', text: '#fde68a' },
-      { id: 'study', name: 'Quiet Study', x: 616, y: 24, w: 260, h: 210, fill: 'rgba(56,189,248,0.18)', stroke: 'rgba(125,211,252,0.5)', text: '#bae6fd' },
-      { id: 'garden', name: 'Sage Nook', x: 24, y: 326, w: 260, h: 210, fill: 'rgba(16,185,129,0.18)', stroke: 'rgba(110,231,183,0.48)', text: '#a7f3d0' },
-      { id: 'lounge', name: 'Plum Lounge', x: 616, y: 326, w: 260, h: 210, fill: 'rgba(168,85,247,0.20)', stroke: 'rgba(216,180,254,0.5)', text: '#e9d5ff' },
-      { id: 'sofa', name: 'Central Rug', x: 335, y: 185, w: 230, h: 190, fill: 'rgba(244,114,182,0.14)', stroke: 'rgba(251,182,206,0.42)', text: '#fbcfe8' }
+      { id: 'hearth', name: 'Warm Hearth', r: [10, 12, 272, 275], c: '#fbbf24' },
+      { id: 'study', name: 'Quiet Study', r: [286, 12, 250, 275], c: '#93c5fd' },
+      { id: 'observatory', name: 'Star Observatory', r: [540, 12, 226, 275], c: '#a5b4fc' },
+      { id: 'arcade', name: 'Pixel Arcade', r: [770, 12, 220, 275], c: '#f472b6' },
+      { id: 'garden', name: 'Sage Garden', r: [10, 295, 360, 325], c: '#6ee7b7' },
+      { id: 'atrium', name: 'Grand Atrium', r: [325, 295, 355, 365], c: '#fde68a' },
+      { id: 'lounge', name: 'Plum Lounge', r: [690, 295, 300, 315], c: '#e9d5ff' },
+      { id: 'grove', name: 'Enchanted Grove', r: [10, 628, 345, 358], c: '#34d399' },
+      { id: 'pier', name: 'Sunset Pier', r: [360, 668, 295, 318], c: '#fb923c' },
+      { id: 'workshop', name: "Maker's Workshop", r: [660, 618, 330, 368], c: '#facc15' }
     ];
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -53,32 +59,36 @@
     });
 
     const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
+    const mapImg = new Image(); mapImg.src = './virtualroommap.png';
     const nameInput = document.getElementById('nameInput'), saveNameBtn = document.getElementById('saveNameBtn');
     const chatInput = document.getElementById('chatInput'), sendChatBtn = document.getElementById('sendChatBtn');
     const micBtn = document.getElementById('micBtn'), muteBtn = document.getElementById('muteBtn');
-    const lockBtn = document.getElementById('lockBtn'), statusEl = document.getElementById('status');
+    const lockBtn = document.getElementById('lockBtn'), zonesBtn = document.getElementById('zonesBtn'), statusEl = document.getElementById('status');
 
     const myId = 'u-' + Math.random().toString(36).slice(2, 6);
     let myName = localStorage.getItem('roomName') || myId;
     nameInput.value = myName === myId ? '' : myName;
 
-    const me = { id: myId, name: myName, x: 450 + (Math.random() - .5) * 90, y: 280 + (Math.random() - .5) * 70, color: `hsl(${Math.random()*360|0},72%,65%)`, msg: '', msgUntil: 0 };
+    const me = { id: myId, name: myName, x: 500 + (Math.random() - .5) * 60, y: 490 + (Math.random() - .5) * 50, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
     const peers = {}, conns = {}, keys = {};
-    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, targetPos = null;
+    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, showZones = true, targetPos = null;
     let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
-    const getZone = u => ZONES.find(z => u.x >= z.x && u.x <= z.x + z.w && u.y >= z.y && u.y <= z.y + z.h);
+    const toPx = ([x, y, w, h]) => [x * canvas.width / 1000, y * canvas.height / 1000, w * canvas.width / 1000, h * canvas.height / 1000];
+    const getZone = u => {
+      const nx = u.x / canvas.width * 1000, ny = u.y / canvas.height * 1000;
+      return ZONES.find(({ r: [x, y, w, h] }) => nx >= x && nx <= x + w && ny >= y && ny <= y + h);
+    };
     const canHear = (a, b) => {
       const za = getZone(a), zb = getZone(b);
-      if (za && zb) return za.id === zb.id; // same pocket = clear audio; different pocket = private
+      if (za && zb) return za.id === zb.id;
       return Math.hypot(a.x - b.x, a.y - b.y) <= HEARING_RADIUS;
     };
     const calcGain = id => {
       const p = peers[id]; if (!p) return 0;
-      const za = getZone(me), zb = getZone(p);
+      const za = getZone(me), zb = getZone(p), d = Math.hypot(me.x - p.x, me.y - p.y);
       if (za && zb) return za.id === zb.id ? 1 : 0;
-      if (za || zb) return Math.max(0, 1 - Math.hypot(me.x - p.x, me.y - p.y) / HEARING_RADIUS) * 0.4;
-      const d = Math.hypot(me.x - p.x, me.y - p.y);
+      if (za || zb) return Math.max(0, 1 - d / HEARING_RADIUS) * 0.35;
       return d >= HEARING_RADIUS ? 0 : Math.pow(1 - d / HEARING_RADIUS, 1.5);
     };
 
@@ -88,14 +98,10 @@
     window.addEventListener('keyup', e => { if (!isTyping()) setKey(e.key.toLowerCase(), false); });
 
     lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock: On' : 'Lock: Off'; lockBtn.classList.toggle('on', locked); };
-    muteBtn.onclick = () => {
-      muted = !muted;
-      localStream?.getAudioTracks().forEach(t => t.enabled = !muted);
-      muteBtn.textContent = muted ? 'Muted' : 'Mute';
-      muteBtn.classList.toggle('muted', muted);
-    };
+    zonesBtn.onclick = () => { showZones = !showZones; zonesBtn.textContent = showZones ? 'Zones: On' : 'Zones: Off'; zonesBtn.classList.toggle('on', showZones); };
+    muteBtn.onclick = () => { muted = !muted; localStream?.getAudioTracks().forEach(t => t.enabled = !muted); muteBtn.textContent = muted ? 'Muted' : 'Mute'; muteBtn.classList.toggle('muted', muted); };
 
-    const ch = sb.channel('cosy-room-main', { config: { presence: { key: myId } } });
+    const ch = sb.channel('cosy-room-map', { config: { presence: { key: myId } } });
     const payloadMe = () => ({ id: myId, name: me.name, x: me.x | 0, y: me.y | 0, color: me.color });
     const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
     const sendMove = force => {
@@ -105,43 +111,21 @@
       ch.send({ type: 'broadcast', event: 'move', payload: payloadMe() });
     };
 
-    function sendChat() {
-      const txt = chatInput.value.trim(); if (!txt) return;
-      me.msg = txt; me.msgUntil = Date.now() + 5000;
-      ch.send({ type: 'broadcast', event: 'chat', payload: { from: myId, text: txt } });
-      chatInput.value = '';
-    }
+    function sendChat() { const txt = chatInput.value.trim(); if (!txt) return; me.msg = txt; me.msgUntil = Date.now() + 5000; ch.send({ type: 'broadcast', event: 'chat', payload: { from: myId, text: txt } }); chatInput.value = ''; }
     sendChatBtn.onclick = sendChat;
     chatInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') sendChat(); });
 
-    async function applyName() {
-      myName = (nameInput.value.trim() || myId).slice(0, 16); me.name = myName;
-      try { localStorage.setItem('roomName', myName); } catch {}
-      await ch.track(payloadMe()); sendMove(true);
-    }
+    async function applyName() { myName = (nameInput.value.trim() || myId).slice(0, 16); me.name = myName; try { localStorage.setItem('roomName', myName); } catch {} await ch.track(payloadMe()); sendMove(true); }
     saveNameBtn.onclick = applyName;
     nameInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); applyName(); nameInput.blur(); } });
     nameInput.addEventListener('change', applyName);
 
-    document.querySelectorAll('.pad button').forEach(b => {
-      const k = b.dataset.k;
-      b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setKey(k, true); };
-      b.onpointerup = b.onpointercancel = () => setKey(k, false);
-    });
-
-    canvas.onpointerdown = e => {
-      if (locked) return;
-      const r = canvas.getBoundingClientRect();
-      targetPos = {
-        x: Math.max(20, Math.min(canvas.width - 20, (e.clientX - r.left) * canvas.width / r.width)),
-        y: Math.max(20, Math.min(canvas.height - 20, (e.clientY - r.top) * canvas.height / r.height))
-      };
-    };
+    document.querySelectorAll('.pad button').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setKey(k, true); }; b.onpointerup = b.onpointercancel = () => setKey(k, false); });
+    canvas.onpointerdown = e => { if (locked) return; const r = canvas.getBoundingClientRect(); targetPos = { x: Math.max(18, Math.min(canvas.width - 18, (e.clientX - r.left) * canvas.width / r.width)), y: Math.max(18, Math.min(canvas.height - 18, (e.clientY - r.top) * canvas.height / r.height)) }; };
 
     async function ensurePC(peerId, offer) {
       if (!micEnabled || peerId === myId || conns[peerId]) return conns[peerId]?.pc;
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      conns[peerId] = { pc, gain: null };
+      const pc = new RTCPeerConnection(RTC_CONFIG); conns[peerId] = { pc, gain: null };
       localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
       pc.onicecandidate = e => e.candidate && sendSignal({ to: peerId, kind: 'candidate', candidate: e.candidate });
       pc.ontrack = ({ streams: [s] }) => {
@@ -154,124 +138,78 @@
       if (offer) { await pc.setLocalDescription(await pc.createOffer()); sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription }); }
       return pc;
     }
-
     function dropPeer(id) { delete peers[id]; conns[id]?.gain?.disconnect(); conns[id]?.pc?.close(); delete conns[id]; }
 
-    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => {
-      if (p.id === myId) return;
-      const cur = peers[p.id];
-      peers[p.id] = { id: p.id, name: p.name || p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color, msg: cur?.msg || '', msgUntil: cur?.msgUntil || 0 };
-    });
-
-    ch.on('broadcast', { event: 'chat' }, ({ payload: p }) => {
-      const peer = peers[p?.from];
-      if (!peer || !canHear(me, peer)) return;
-      peer.msg = p.text; peer.msgUntil = Date.now() + 5000;
-    });
-
+    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => { if (p.id === myId) return; const cur = peers[p.id]; peers[p.id] = { id: p.id, name: p.name || p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color, msg: cur?.msg || '', msgUntil: cur?.msgUntil || 0 }; });
+    ch.on('broadcast', { event: 'chat' }, ({ payload: p }) => { const peer = peers[p?.from]; if (!peer || !canHear(me, peer)) return; peer.msg = p.text; peer.msgUntil = Date.now() + 5000; });
     ch.on('broadcast', { event: 'signal' }, async ({ payload: p }) => {
-      if (!p || p.to !== myId || !micEnabled) return;
-      const pc = conns[p.from]?.pc;
-      if (p.kind === 'offer') {
-        const rpc = await ensurePC(p.from, false);
-        await rpc.setRemoteDescription(p.sdp);
-        await rpc.setLocalDescription(await rpc.createAnswer());
-        sendSignal({ to: p.from, kind: 'answer', sdp: rpc.localDescription });
-      } else if (p.kind === 'answer' && pc) await pc.setRemoteDescription(p.sdp);
+      if (!p || p.to !== myId || !micEnabled) return; const pc = conns[p.from]?.pc;
+      if (p.kind === 'offer') { const rpc = await ensurePC(p.from, false); await rpc.setRemoteDescription(p.sdp); await rpc.setLocalDescription(await rpc.createAnswer()); sendSignal({ to: p.from, kind: 'answer', sdp: rpc.localDescription }); }
+      else if (p.kind === 'answer' && pc) await pc.setRemoteDescription(p.sdp);
       else if (p.kind === 'candidate' && p.candidate && pc) try { await pc.addIceCandidate(p.candidate); } catch {}
     });
-
     ch.on('presence', { event: 'sync' }, async () => {
       const state = ch.presenceState(), ids = new Set(Object.keys(state));
       Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
       for (const id of ids) {
-        if (id === myId) continue;
-        const meta = state[id]?.[0] || {};
-        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? 450, y: meta.y ?? 280, tx: meta.x ?? 450, ty: meta.y ?? 280, color: meta.color || '#9ca3af', msg: '', msgUntil: 0 };
+        if (id === myId) continue; const meta = state[id]?.[0] || {};
+        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? 512, y: meta.y ?? 288, tx: meta.x ?? 512, ty: meta.y ?? 288, color: meta.color || '#9ca3af', msg: '', msgUntil: 0 };
         if (meta.name) peers[id].name = meta.name;
         if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
       }
-      const z = getZone(me);
-      statusEl.textContent = `${z ? z.name : 'Hallway'} • Users: ${ids.size}`;
+      const z = getZone(me); statusEl.textContent = `${z ? z.name : 'Pathways'} • Users: ${ids.size}`;
     });
-
     ch.subscribe(async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
 
     micBtn.onclick = async () => {
-      try {
-        audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume();
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false;
-        for (const id of Object.keys(peers)) await ensurePC(id, myId < id);
-      } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
+      try { audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume(); localStream = await navigator.mediaDevices.getUserMedia({ audio: true }); micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false; for (const id of Object.keys(peers)) await ensurePC(id, myId < id); }
+      catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
     };
-
-    addEventListener('pagehide', () => {
-      Object.keys(conns).forEach(dropPeer);
-      localStream?.getTracks().forEach(t => t.stop());
-      sb.removeChannel(ch);
-    });
+    addEventListener('pagehide', () => { Object.keys(conns).forEach(dropPeer); localStream?.getTracks().forEach(t => t.stop()); sb.removeChannel(ch); });
 
     function drawZones(myZone) {
+      if (!showZones) return;
       for (const z of ZONES) {
-        const active = myZone?.id === z.id;
-        ctx.fillStyle = z.fill; ctx.strokeStyle = z.stroke;
-        ctx.lineWidth = active ? 3 : 1.5;
-        ctx.beginPath(); ctx.roundRect(z.x, z.y, z.w, z.h, 18); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = z.text; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'left';
-        ctx.fillText(z.name, z.x + 14, z.y + 24);
+        const [x, y, w, h] = toPx(z.r), active = myZone?.id === z.id;
+        ctx.fillStyle = active ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.16)';
+        ctx.strokeStyle = z.c; ctx.globalAlpha = active ? 0.95 : 0.45; ctx.lineWidth = active ? 3 : 1.5;
+        ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.fill(); ctx.stroke();
+        ctx.globalAlpha = 1; ctx.fillStyle = z.c; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'left';
+        ctx.fillText(z.name, x + 8, y + 16);
       }
     }
 
     function drawUser(u, isMe, inZone) {
-      if (isMe && !inZone) {
-        ctx.beginPath(); ctx.arc(u.x, u.y, HEARING_RADIUS, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(148,163,184,.3)'; ctx.setLineDash([6, 6]); ctx.stroke(); ctx.setLineDash([]);
-      }
-      ctx.beginPath(); ctx.arc(u.x, u.y, 16, 0, Math.PI * 2);
-      ctx.fillStyle = u.color; ctx.fill(); ctx.lineWidth = isMe ? 3 : 2;
-      ctx.strokeStyle = isMe ? '#fff' : '#111827'; ctx.stroke();
-      ctx.fillStyle = '#f8fafc'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(isMe ? `${u.name} (You)` : u.name, u.x, u.y - 23);
-      if (u.msg && Date.now() < u.msgUntil) {
-        ctx.fillStyle = 'rgba(15,23,42,.92)'; ctx.fillRect(u.x - 68, u.y - 54, 136, 20);
-        ctx.fillStyle = '#fde68a'; ctx.fillText(u.msg.slice(0, 22), u.x, u.y - 40);
-      }
+      if (isMe && !inZone) { ctx.beginPath(); ctx.arc(u.x, u.y, HEARING_RADIUS, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.setLineDash([6, 6]); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.beginPath(); ctx.arc(u.x, u.y, 14, 0, Math.PI * 2); ctx.fillStyle = u.color; ctx.fill(); ctx.lineWidth = isMe ? 3 : 2; ctx.strokeStyle = isMe ? '#fff' : '#0f172a'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center'; ctx.fillText(isMe ? `${u.name} (You)` : u.name, u.x, u.y - 20);
+      if (u.msg && Date.now() < u.msgUntil) { ctx.fillStyle = 'rgba(15,23,42,.92)'; ctx.fillRect(u.x - 68, u.y - 48, 136, 19); ctx.fillStyle = '#fde68a'; ctx.fillText(u.msg.slice(0, 22), u.x, u.y - 35); }
     }
 
     (function loop() {
-      const sp = 3.5, active = !locked && ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
+      const sp = 4.2, active = !locked && ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
       let moved = false;
       if (!locked) {
         if (keys.arrowup || keys.w) { me.y -= sp; moved = true; }
         if (keys.arrowdown || keys.s) { me.y += sp; moved = true; }
         if (keys.arrowleft || keys.a) { me.x -= sp; moved = true; }
         if (keys.arrowright || keys.d) { me.x += sp; moved = true; }
-        if (!active && targetPos) {
-          const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy);
-          if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; }
-          else targetPos = null;
-        }
+        if (!active && targetPos) { const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy); if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; } else targetPos = null; }
       }
-      me.x = Math.max(20, Math.min(canvas.width - 20, me.x));
-      me.y = Math.max(20, Math.min(canvas.height - 20, me.y));
+      me.x = Math.max(18, Math.min(canvas.width - 18, me.x)); me.y = Math.max(18, Math.min(canvas.height - 18, me.y));
       if (moved) { pendingStop = true; sendMove(false); } else if (pendingStop) sendMove(true);
 
       const myZone = getZone(me);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (mapImg.complete && mapImg.naturalWidth) ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
       drawZones(myZone);
 
       for (const p of Object.values(peers)) {
         p.x += (p.tx - p.x) * 0.2; p.y += (p.ty - p.y) * 0.2;
-        if (canHear(me, p)) {
-          ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y);
-          ctx.strokeStyle = 'rgba(110,231,183,.55)'; ctx.lineWidth = 2; ctx.stroke();
-        }
+        if (canHear(me, p)) { ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y); ctx.strokeStyle = 'rgba(110,231,183,.75)'; ctx.lineWidth = 2.5; ctx.stroke(); }
         drawUser(p, false, !!getZone(p));
       }
-      if (audioCtx) {
-        for (const [id, c] of Object.entries(conns)) c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04);
-      }
+      if (audioCtx) { for (const [id, c] of Object.entries(conns)) c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04); }
       drawUser(me, true, !!myZone);
       requestAnimationFrame(loop);
     })();
