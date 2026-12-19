@@ -7,14 +7,19 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <style>
     body{margin:0;background:#111827;color:#f9fafb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:10px}
-    .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#9ca3af}
+    .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#9ca3af;flex-wrap:wrap;justify-content:center}
     button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;touch-action:none}
     button:disabled{background:#059669;cursor:default}
+    button.on{background:#d97706}
     canvas{background:#1f2937;border:2px solid #374151;border-radius:12px;max-width:95vw;height:auto;touch-action:none}
   </style>
 </head>
 <body>
-  <div class="bar"><button id="micBtn">Enable Mic &amp; Audio</button><span id="status">Connecting...</span></div>
+  <div class="bar">
+    <button id="micBtn">Enable Mic &amp; Audio</button>
+    <button id="lockBtn">Lock Pos: Off</button>
+    <span id="status">Connecting...</span>
+  </div>
   <canvas id="room" width="700" height="450"></canvas>
   <div class="pad">
     <button data-k="arrowleft">◀</button><button data-k="arrowup">▲</button><button data-k="arrowdown">▼</button><button data-k="arrowright">▶</button>
@@ -23,22 +28,24 @@
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-    const HEARING_RADIUS = 140;
+    const HEARING_RADIUS = 140, MOVE_MS = 250, MIN_DELTA = 6;
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' }
     });
 
     const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
-    const statusEl = document.getElementById('status'), micBtn = document.getElementById('micBtn');
+    const statusEl = document.getElementById('status'), micBtn = document.getElementById('micBtn'), lockBtn = document.getElementById('lockBtn');
     const myId = 'u-' + Math.random().toString(36).slice(2, 6);
     const me = { id: myId, x: 100 + Math.random() * 500, y: 100 + Math.random() * 250, color: `hsl(${Math.random()*360|0},75%,60%)` };
     const peers = {}, conns = {}, keys = {};
-    let localStream, audioCtx, micEnabled = false, targetPos = null, lastSent = 0;
+    let localStream, audioCtx, micEnabled = false, locked = false, targetPos = null;
+    let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
     const setKey = (k, v) => { if (v) targetPos = null; keys[k] = v; };
     onkeydown = e => setKey(e.key.toLowerCase(), true);
     onkeyup = e => setKey(e.key.toLowerCase(), false);
+    lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock Pos: On' : 'Lock Pos: Off'; lockBtn.classList.toggle('on', locked); };
 
     document.querySelectorAll('.pad button').forEach(b => {
       const k = b.dataset.k;
@@ -47,6 +54,7 @@
     });
 
     canvas.onpointerdown = e => {
+      if (locked) return;
       const r = canvas.getBoundingClientRect();
       targetPos = {
         x: Math.max(20, Math.min(canvas.width - 20, (e.clientX - r.left) * canvas.width / r.width)),
@@ -56,6 +64,12 @@
 
     const ch = sb.channel('virtual-room-1', { config: { presence: { key: myId } } });
     const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
+    const sendMove = force => {
+      const now = Date.now(), x = me.x | 0, y = me.y | 0;
+      if (!force && (now - lastSent < MOVE_MS || Math.hypot(x - lastSentX, y - lastSentY) < MIN_DELTA)) return;
+      lastSent = now; lastSentX = x; lastSentY = y; pendingStop = false;
+      ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x, y, color: me.color } });
+    };
 
     const calcGain = id => {
       const p = peers[id]; if (!p) return 0;
@@ -76,19 +90,11 @@
         audioCtx.createMediaStreamSource(s).connect(g).connect(audioCtx.destination);
         conns[peerId] = { pc, gain: g, audio: a };
       };
-      if (offer) {
-        await pc.setLocalDescription(await pc.createOffer());
-        sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription });
-      }
+      if (offer) { await pc.setLocalDescription(await pc.createOffer()); sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription }); }
       return pc;
     }
 
-    function dropPeer(id) {
-      delete peers[id];
-      conns[id]?.gain?.disconnect();
-      conns[id]?.pc?.close();
-      delete conns[id];
-    }
+    function dropPeer(id) { delete peers[id]; conns[id]?.gain?.disconnect(); conns[id]?.pc?.close(); delete conns[id]; }
 
     micBtn.onclick = async () => {
       try {
@@ -99,7 +105,12 @@
       } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
     };
 
-    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => { if (p.id !== myId) peers[p.id] = p; });
+    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => {
+      if (p.id === myId) return;
+      const cur = peers[p.id];
+      peers[p.id] = { id: p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color };
+    });
+
     ch.on('broadcast', { event: 'signal' }, async ({ payload: p }) => {
       if (!p || p.to !== myId || !micEnabled) return;
       const pc = conns[p.from]?.pc;
@@ -117,17 +128,14 @@
       Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
       for (const id of ids) {
         if (id === myId) continue;
-        peers[id] ??= { id, x: 200, y: 200, color: '#9ca3af' };
+        peers[id] ??= { id, x: 200, y: 200, tx: 200, ty: 200, color: '#9ca3af' };
         if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
       }
       statusEl.textContent = `ID ${myId} • Users: ${ids.size}`;
     });
 
     ch.subscribe(async s => {
-      if (s === 'SUBSCRIBED') {
-        await ch.track({ id: myId, x: me.x, y: me.y, color: me.color });
-        ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x: me.x | 0, y: me.y | 0, color: me.color } });
-      }
+      if (s === 'SUBSCRIBED') { await ch.track({ id: myId, x: me.x, y: me.y, color: me.color }); sendMove(true); }
     });
 
     function drawUser(u, isMe) {
@@ -143,37 +151,37 @@
     }
 
     (function loop() {
-      const sp = 3.5, active = ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
+      const sp = 3.5, active = !locked && ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
       let moved = false;
-      if (keys.arrowup || keys.w) { me.y -= sp; moved = true; }
-      if (keys.arrowdown || keys.s) { me.y += sp; moved = true; }
-      if (keys.arrowleft || keys.a) { me.x -= sp; moved = true; }
-      if (keys.arrowright || keys.d) { me.x += sp; moved = true; }
-      if (!active && targetPos) {
-        const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy);
-        if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; }
-        else targetPos = null;
+      if (!locked) {
+        if (keys.arrowup || keys.w) { me.y -= sp; moved = true; }
+        if (keys.arrowdown || keys.s) { me.y += sp; moved = true; }
+        if (keys.arrowleft || keys.a) { me.x -= sp; moved = true; }
+        if (keys.arrowright || keys.d) { me.x += sp; moved = true; }
+        if (!active && targetPos) {
+          const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy);
+          if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; }
+          else targetPos = null;
+        }
       }
       me.x = Math.max(20, Math.min(canvas.width - 20, me.x));
       me.y = Math.max(20, Math.min(canvas.height - 20, me.y));
 
-      if (moved && Date.now() - lastSent > 80) {
-        lastSent = Date.now();
-        ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x: me.x | 0, y: me.y | 0, color: me.color } });
-      }
-      if (audioCtx) {
-        for (const [id, c] of Object.entries(conns)) {
-          c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04);
-        }
-      }
+      if (moved) { pendingStop = true; sendMove(false); }
+      else if (pendingStop) sendMove(true);
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const p of Object.values(peers)) {
+        p.x += (p.tx - p.x) * 0.2;
+        p.y += (p.ty - p.y) * 0.2;
         if (Math.hypot(me.x - p.x, me.y - p.y) <= HEARING_RADIUS) {
           ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y);
           ctx.strokeStyle = 'rgba(52,211,153,.7)'; ctx.lineWidth = 2; ctx.stroke();
         }
         drawUser(p, false);
+      }
+      if (audioCtx) {
+        for (const [id, c] of Object.entries(conns)) c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04);
       }
       drawUser(me, true);
       requestAnimationFrame(loop);
