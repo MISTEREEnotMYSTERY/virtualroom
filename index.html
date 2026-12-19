@@ -36,22 +36,22 @@
   </div>
   <script>
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
     const HEARING_RADIUS = 115, MOVE_MS = 250, MIN_DELTA = 6;
 
-    // Normalized [x, y, w, h] on 0..1000 matching virtualroommap.png
+    // Polygonal [x, y] vertices normalized 0..1000 matching virtualroommap.png
     const ZONES = [
-      { id: 'hearth', name: 'Warm Hearth', r: [10, 12, 272, 275], c: '#fbbf24' },
-      { id: 'study', name: 'Quiet Study', r: [286, 12, 250, 275], c: '#93c5fd' },
-      { id: 'observatory', name: 'Star Observatory', r: [540, 12, 226, 275], c: '#a5b4fc' },
-      { id: 'arcade', name: 'Pixel Arcade', r: [770, 12, 220, 275], c: '#f472b6' },
-      { id: 'garden', name: 'Sage Garden', r: [10, 295, 360, 325], c: '#6ee7b7' },
-      { id: 'atrium', name: 'Grand Atrium', r: [325, 295, 355, 365], c: '#fde68a' },
-      { id: 'lounge', name: 'Plum Lounge', r: [690, 295, 300, 315], c: '#e9d5ff' },
-      { id: 'grove', name: 'Enchanted Grove', r: [10, 628, 345, 358], c: '#34d399' },
-      { id: 'pier', name: 'Sunset Pier', r: [360, 668, 295, 318], c: '#fb923c' },
-      { id: 'workshop', name: "Maker's Workshop", r: [660, 618, 330, 368], c: '#facc15' }
+      { id: 'hearth', name: 'Warm Hearth', c: '#fbbf24', pts: [[12,18],[275,18],[275,195],[248,268],[165,288],[12,288]] },
+      { id: 'study', name: 'Quiet Study', c: '#93c5fd', pts: [[282,18],[534,18],[534,230],[490,282],[335,282],[282,205]] },
+      { id: 'observatory', name: 'Star Observatory', c: '#a5b4fc', pts: [[542,18],[762,18],[762,215],[715,282],[590,282],[542,225]] },
+      { id: 'arcade', name: 'Pixel Arcade', c: '#f472b6', pts: [[770,18],[992,18],[992,288],[845,288],[770,220]] },
+      { id: 'garden', name: 'Sage Garden', c: '#6ee7b7', pts: [[12,295],[245,295],[352,382],[352,555],[260,618],[12,618]] },
+      { id: 'atrium', name: 'Grand Atrium', c: '#fde68a', pts: [[368,295],[636,295],[678,395],[655,585],[555,655],[448,655],[352,585],[332,395]] },
+      { id: 'lounge', name: 'Plum Lounge', c: '#e9d5ff', pts: [[755,295],[992,295],[992,608],[730,608],[682,420]] },
+      { id: 'grove', name: 'Enchanted Grove', c: '#34d399', pts: [[12,625],[265,625],[352,705],[352,985],[12,985]] },
+      { id: 'pier', name: 'Sunset Pier', c: '#fb923c', pts: [[362,672],[648,672],[648,985],[362,985]] },
+      { id: 'workshop', name: "Maker's Workshop", c: '#facc15', pts: [[662,618],[992,618],[992,985],[662,985]] }
     ];
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -69,15 +69,23 @@
     let myName = localStorage.getItem('roomName') || myId;
     nameInput.value = myName === myId ? '' : myName;
 
-    const me = { id: myId, name: myName, x: 500 + (Math.random() - .5) * 60, y: 490 + (Math.random() - .5) * 50, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
+    const me = { id: myId, name: myName, x: 512 + (Math.random() - .5) * 60, y: 288 + (Math.random() - .5) * 50, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
     const peers = {}, conns = {}, keys = {};
     let localStream, audioCtx, micEnabled = false, muted = false, locked = false, showZones = true, targetPos = null;
     let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
-    const toPx = ([x, y, w, h]) => [x * canvas.width / 1000, y * canvas.height / 1000, w * canvas.width / 1000, h * canvas.height / 1000];
+    const toPxPts = pts => pts.map(([x, y]) => [x * canvas.width / 1000, y * canvas.height / 1000]);
+    const inPoly = (x, y, pts) => {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i], [xj, yj] = pts[j];
+        if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi)) inside = !inside;
+      }
+      return inside;
+    };
     const getZone = u => {
       const nx = u.x / canvas.width * 1000, ny = u.y / canvas.height * 1000;
-      return ZONES.find(({ r: [x, y, w, h] }) => nx >= x && nx <= x + w && ny >= y && ny <= y + h);
+      return ZONES.find(z => inPoly(nx, ny, z.pts));
     };
     const canHear = (a, b) => {
       const za = getZone(a), zb = getZone(b);
@@ -167,15 +175,24 @@
     };
     addEventListener('pagehide', () => { Object.keys(conns).forEach(dropPeer); localStream?.getTracks().forEach(t => t.stop()); sb.removeChannel(ch); });
 
+    function tracePoly(pts) {
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.closePath();
+    }
+
     function drawZones(myZone) {
       if (!showZones) return;
       for (const z of ZONES) {
-        const [x, y, w, h] = toPx(z.r), active = myZone?.id === z.id;
-        ctx.fillStyle = active ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.16)';
+        const pxPts = toPxPts(z.pts), active = myZone?.id === z.id;
+        tracePoly(pxPts);
+        ctx.fillStyle = active ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.12)';
         ctx.strokeStyle = z.c; ctx.globalAlpha = active ? 0.95 : 0.45; ctx.lineWidth = active ? 3 : 1.5;
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.fill(); ctx.stroke();
-        ctx.globalAlpha = 1; ctx.fillStyle = z.c; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'left';
-        ctx.fillText(z.name, x + 8, y + 16);
+        ctx.fill(); ctx.stroke();
+        const cx = pxPts.reduce((s, [x]) => s + x, 0) / pxPts.length;
+        const cy = pxPts.reduce((s, [, y]) => s + y, 0) / pxPts.length;
+        ctx.globalAlpha = 1; ctx.fillStyle = z.c; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+        ctx.fillText(z.name, cx, cy - pxPts.length * 0 + 18);
       }
     }
 
