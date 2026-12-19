@@ -40,20 +40,18 @@
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
     const HEARING_RADIUS = 115, MOVE_MS = 250, MIN_DELTA = 6;
 
-    // Colours mapped from zonemask.png
     const ZONES = [
-      { id: 'hearth', name: 'Warm Hearth', rgb: [255, 0, 0] },
-      { id: 'study', name: 'Quiet Study', rgb: [255, 102, 0] },
-      { id: 'observatory', name: 'Star Observatory', rgb: [255, 255, 0] },
-      { id: 'arcade', name: 'Pixel Arcade', rgb: [0, 255, 0] },
-      { id: 'garden', name: 'Sage Garden', rgb: [0, 0, 0] },
-      { id: 'atrium', name: 'Grand Atrium', rgb: [128, 128, 128] },
-      { id: 'lounge', name: 'Plum Lounge', rgb: [0, 255, 255] },
-      { id: 'grove', name: 'Enchanted Grove', rgb: [255, 0, 255] },
-      { id: 'pier', name: 'Sunset Pier', rgb: [153, 0, 255] },
-      { id: 'workshop', name: "Maker's Workshop", rgb: [0, 0, 255] }
+      { id: 'hearth', name: 'Warm Hearth', rgb: [255, 0, 0], c: '#fca5a5' },
+      { id: 'study', name: 'Quiet Study', rgb: [255, 102, 0], c: '#fdba74' },
+      { id: 'observatory', name: 'Star Observatory', rgb: [255, 255, 0], c: '#fde047' },
+      { id: 'arcade', name: 'Pixel Arcade', rgb: [0, 255, 0], c: '#86efac' },
+      { id: 'garden', name: 'Sage Garden', rgb: [0, 0, 0], c: '#6ee7b7' },
+      { id: 'atrium', name: 'Grand Atrium', rgb: [128, 128, 128], c: '#e2e8f0' },
+      { id: 'lounge', name: 'Plum Lounge', rgb: [0, 255, 255], c: '#67e8f9' },
+      { id: 'grove', name: 'Enchanted Grove', rgb: [255, 0, 255], c: '#f0abfc' },
+      { id: 'pier', name: 'Sunset Pier', rgb: [153, 0, 255], c: '#d8b4fe' },
+      { id: 'workshop', name: "Maker's Workshop", rgb: [0, 0, 255], c: '#93c5fd' }
     ];
-    // Two X spawn points (normalized 0..1)
     const SPAWN_XS = [[0.386, 0.552], [0.651, 0.510]];
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -68,7 +66,7 @@
 
     const mapImg = new Image(); mapImg.src = './virtualroommap.png';
     const maskImg = new Image(); maskImg.src = './zonemask.png';
-    let maskReady = false, zoneAlphaCache = {};
+    let maskReady = false, zoneAlphaCache = {}, zoneTops = {};
 
     const nameInput = document.getElementById('nameInput'), saveNameBtn = document.getElementById('saveNameBtn');
     const chatInput = document.getElementById('chatInput'), sendChatBtn = document.getElementById('sendChatBtn');
@@ -89,30 +87,48 @@
     let localStream, audioCtx, micEnabled = false, muted = false, locked = false, spotlight = true, targetPos = null, spawned = false;
     let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
-    maskImg.onload = () => {
-      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-      maskCtx.drawImage(maskImg, 0, 0, maskCanvas.width, maskCanvas.height);
-      const data = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
-      const d = data.data, buckets = {};
-      for (const z of ZONES) buckets[z.id] = new Uint8ClampedArray(d.length);
+    const matchZone = (r, g, b) => {
+      if (r > 235 && g > 235 && b > 235) return null;
+      let best = null, bestDist = 95 * 95;
+      for (const z of ZONES) {
+        const d = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
+        if (d < bestDist) { bestDist = d; best = z; }
+      }
+      return best;
+    };
 
-      for (let i = 0; i < d.length; i += 4) {
-        const r = d[i], g = d[i + 1], b = d[i + 2];
-        if (r > 235 && g > 235 && b > 235) continue; // white walkway
-        let best = null, bestDist = 140 * 140;
-        for (const z of ZONES) {
-          const dist = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
-          if (dist < bestDist) { bestDist = dist; best = z; }
-        }
-        if (best) {
-          const out = buckets[best.id];
-          out[i] = 255; out[i + 1] = 255; out[i + 2] = 255; out[i + 3] = 255;
+    maskImg.onload = () => {
+      const w = maskCanvas.width, h = maskCanvas.height;
+      maskCtx.clearRect(0, 0, w, h);
+      maskCtx.drawImage(maskImg, 0, 0, w, h);
+      const d = maskCtx.getImageData(0, 0, w, h).data;
+      const buckets = {}, bounds = {};
+      for (const z of ZONES) {
+        buckets[z.id] = new Uint8ClampedArray(d.length);
+        bounds[z.id] = { minY: h, sumX: 0, count: 0 };
+      }
+
+      const xPts = SPAWN_XS.map(([nx, ny]) => [nx * w, ny * h]);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const nearX = xPts.some(([px, py]) => Math.hypot(x - px, y - py) < 22);
+          const i = (y * w + x) * 4;
+          const z = matchZone(d[i], d[i + 1], d[i + 2]);
+          if (!z || (nearX && z.id === 'garden')) continue;
+          const out = buckets[z.id];
+          out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255;
+          const bnd = bounds[z.id];
+          if (y < bnd.minY) bnd.minY = y;
+          bnd.sumX += x; bnd.count++;
         }
       }
+
       for (const z of ZONES) {
-        const c = document.createElement('canvas'); c.width = maskCanvas.width; c.height = maskCanvas.height;
-        c.getContext('2d').putImageData(new ImageData(buckets[z.id], maskCanvas.width, maskCanvas.height), 0, 0);
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').putImageData(new ImageData(buckets[z.id], w, h), 0, 0);
         zoneAlphaCache[z.id] = c;
+        const bnd = bounds[z.id];
+        zoneTops[z.id] = bnd.count ? [bnd.sumX / bnd.count, Math.max(18, bnd.minY + 18)] : [w / 2, 24];
       }
       maskReady = true;
     };
@@ -122,13 +138,7 @@
       const px = Math.max(0, Math.min(maskCanvas.width - 1, u.x | 0));
       const py = Math.max(0, Math.min(maskCanvas.height - 1, u.y | 0));
       const [r, g, b] = maskCtx.getImageData(px, py, 1, 1).data;
-      if (r > 235 && g > 235 && b > 235) return null;
-      let best = null, bestDist = 140 * 140;
-      for (const z of ZONES) {
-        const dist = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
-        if (dist < bestDist) { bestDist = dist; best = z; }
-      }
-      return best;
+      return matchZone(r, g, b);
     };
 
     const canHear = (a, b) => {
@@ -202,10 +212,7 @@
     });
     ch.on('presence', { event: 'sync' }, async () => {
       const state = ch.presenceState(), ids = new Set(Object.keys(state));
-      if (!spawned) {
-        [me.x, me.y] = spawnPt(ids.size); spawned = true;
-        await ch.track(payloadMe()); sendMove(true);
-      }
+      if (!spawned) { [me.x, me.y] = spawnPt(ids.size); spawned = true; await ch.track(payloadMe()); sendMove(true); }
       Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
       for (const id of ids) {
         if (id === myId) continue; const meta = state[id]?.[0] || {};
@@ -227,21 +234,28 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (!mapImg.complete || !mapImg.naturalWidth) return;
       ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
-      if (!spotlight || !maskReady) return;
 
-      // Dim whole room, then carve out active zone (or local hearing circle on walkway)
-      spotCtx.globalCompositeOperation = 'source-over';
-      spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
-      spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)';
-      spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
-
-      spotCtx.globalCompositeOperation = 'destination-out';
-      if (myZone && zoneAlphaCache[myZone.id]) {
-        spotCtx.drawImage(zoneAlphaCache[myZone.id], 0, 0);
-      } else {
-        spotCtx.beginPath(); spotCtx.arc(me.x, me.y, HEARING_RADIUS * 1.1, 0, Math.PI * 2); spotCtx.fill();
+      if (spotlight && maskReady) {
+        spotCtx.globalCompositeOperation = 'source-over';
+        spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)';
+        spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.globalCompositeOperation = 'destination-out';
+        if (myZone && zoneAlphaCache[myZone.id]) spotCtx.drawImage(zoneAlphaCache[myZone.id], 0, 0);
+        else { spotCtx.beginPath(); spotCtx.arc(me.x, me.y, HEARING_RADIUS * 1.1, 0, Math.PI * 2); spotCtx.fill(); }
+        ctx.drawImage(spotCanvas, 0, 0);
       }
-      ctx.drawImage(spotCanvas, 0, 0);
+
+      if (!maskReady) return;
+      ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+      for (const z of ZONES) {
+        const [x, y] = zoneTops[z.id] || [canvas.width / 2, 24];
+        const active = myZone?.id === z.id, w = ctx.measureText(z.name).width + 18;
+        ctx.fillStyle = active ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.62)';
+        ctx.beginPath(); ctx.roundRect(x - w / 2, y - 13, w, 20, 8); ctx.fill();
+        ctx.fillStyle = active ? '#fff' : z.c;
+        ctx.fillText(z.name, x, y + 1);
+      }
     }
 
     function drawUser(u, isMe, inZone) {
