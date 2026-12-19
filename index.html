@@ -3,364 +3,181 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Proximity Room (Part 2)</title>
+  <title>Proximity Room</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <style>
-    body {
-      margin: 0;
-      background: #111827;
-      color: #f9fafb;
-      font-family: system-ui, sans-serif;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 100vh;
-      gap: 10px;
-    }
-    .bar {
-      display: flex;
-      gap: 12px;
-      align-items: center;
-      font-size: 14px;
-      color: #9ca3af;
-    }
-    button {
-      background: #2563eb;
-      color: #fff;
-      border: 0;
-      border-radius: 8px;
-      padding: 8px 14px;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    button:disabled {
-      background: #059669;
-      cursor: default;
-    }
-    canvas {
-      background: #1f2937;
-      border: 2px solid #374151;
-      border-radius: 12px;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
-    }
-    .hint {
-      font-size: 13px;
-      color: #9ca3af;
-    }
+    body{margin:0;background:#111827;color:#f9fafb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:10px}
+    .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#9ca3af}
+    button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;touch-action:none}
+    button:disabled{background:#059669;cursor:default}
+    canvas{background:#1f2937;border:2px solid #374151;border-radius:12px;max-width:95vw;height:auto;touch-action:none}
   </style>
 </head>
 <body>
-  <div class="bar">
-    <button id="micBtn">Enable Mic &amp; Audio</button>
-    <span id="status">Connecting to room...</span>
-  </div>
+  <div class="bar"><button id="micBtn">Enable Mic &amp; Audio</button><span id="status">Connecting...</span></div>
   <canvas id="room" width="700" height="450"></canvas>
-  <div class="hint">Move with <b>WASD</b> / <b>Arrow Keys</b>. Use headphones when testing two tabs on one laptop.</div>
-
+  <div class="pad">
+    <button data-k="arrowleft">◀</button><button data-k="arrowup">▲</button><button data-k="arrowdown">▼</button><button data-k="arrowright">▶</button>
+  </div>
   <script>
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
-
-    const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      realtime: {
-        url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket'
-      }
-    });
-
-    const RTC_CONFIG = {
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-    };
-
-    const canvas = document.getElementById('room');
-    const ctx = canvas.getContext('2d');
-    const statusEl = document.getElementById('status');
-    const micBtn = document.getElementById('micBtn');
-
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+    const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
     const HEARING_RADIUS = 140;
-    const myId = 'user-' + Math.random().toString(36).slice(2, 7);
-    const myColor = `hsl(${Math.floor(Math.random() * 360)}, 75%, 60%)`;
 
-    const me = {
-      id: myId,
-      x: 100 + Math.random() * 500,
-      y: 100 + Math.random() * 250,
-      color: myColor,
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' }
+    });
+
+    const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status'), micBtn = document.getElementById('micBtn');
+    const myId = 'u-' + Math.random().toString(36).slice(2, 6);
+    const me = { id: myId, x: 100 + Math.random() * 500, y: 100 + Math.random() * 250, color: `hsl(${Math.random()*360|0},75%,60%)` };
+    const peers = {}, conns = {}, keys = {};
+    let localStream, audioCtx, micEnabled = false, targetPos = null, lastSent = 0;
+
+    const setKey = (k, v) => { if (v) targetPos = null; keys[k] = v; };
+    onkeydown = e => setKey(e.key.toLowerCase(), true);
+    onkeyup = e => setKey(e.key.toLowerCase(), false);
+
+    document.querySelectorAll('.pad button').forEach(b => {
+      const k = b.dataset.k;
+      b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setKey(k, true); };
+      b.onpointerup = b.onpointercancel = () => setKey(k, false);
+    });
+
+    canvas.onpointerdown = e => {
+      const r = canvas.getBoundingClientRect();
+      targetPos = {
+        x: Math.max(20, Math.min(canvas.width - 20, (e.clientX - r.left) * canvas.width / r.width)),
+        y: Math.max(20, Math.min(canvas.height - 20, (e.clientY - r.top) * canvas.height / r.height))
+      };
     };
 
-    const peers = {};
-    const rtcConnections = {}; // peerId -> { pc, gainNode, audioEl }
-    const keys = {};
-    let localStream = null;
-    let audioCtx = null;
-    let micEnabled = false;
+    const ch = sb.channel('virtual-room-1', { config: { presence: { key: myId } } });
+    const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
 
-    window.addEventListener('keydown', (e) => { keys[e.key.toLowerCase()] = true; });
-    window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+    const calcGain = id => {
+      const p = peers[id]; if (!p) return 0;
+      const d = Math.hypot(me.x - p.x, me.y - p.y);
+      return d >= HEARING_RADIUS ? 0 : Math.pow(1 - d / HEARING_RADIUS, 1.5);
+    };
 
-    const channel = supabaseClient.channel('virtual-room-1', {
-      config: { presence: { key: myId } }
-    });
-
-    async function setupAudio() {
-      if (micEnabled) return;
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      await audioCtx.resume();
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      micEnabled = true;
-      micBtn.textContent = 'Mic Enabled';
-      micBtn.disabled = true;
-
-      // Initiate WebRTC with peers already in the room using tie-breaker
-      for (const peerId of Object.keys(peers)) {
-        await ensurePeerConnection(peerId, myId < peerId);
-      }
-    }
-
-    micBtn.addEventListener('click', async () => {
-      try {
-        await setupAudio();
-      } catch (err) {
-        statusEl.textContent = `Mic error: ${err.message}`;
-      }
-    });
-
-    function computeGain(peerId) {
-      const peer = peers[peerId];
-      if (!peer) return 0;
-      const dist = Math.hypot(me.x - peer.x, me.y - peer.y);
-      if (dist >= HEARING_RADIUS) return 0;
-      const ratio = 1 - dist / HEARING_RADIUS;
-      return Math.pow(ratio, 1.5); // smooth perceptual roll-off
-    }
-
-    function updateProximityVolumes() {
-      for (const [peerId, entry] of Object.entries(rtcConnections)) {
-        if (!entry.gainNode || !audioCtx) continue;
-        const targetGain = computeGain(peerId);
-        entry.gainNode.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.04);
-      }
-    }
-
-    function attachRemoteAudio(peerId, stream) {
-      if (!audioCtx) return;
-      const audioEl = new Audio();
-      audioEl.srcObject = stream;
-      audioEl.autoplay = true;
-      audioEl.muted = true; // route through Web Audio GainNode instead
-
-      const source = audioCtx.createMediaStreamSource(stream);
-      const gainNode = audioCtx.createGain();
-      gainNode.gain.value = computeGain(peerId);
-
-      source.connect(gainNode);
-      gainNode.connect(audioCtx.destination);
-
-      rtcConnections[peerId].gainNode = gainNode;
-      rtcConnections[peerId].audioEl = audioEl;
-    }
-
-    async function ensurePeerConnection(peerId, shouldCreateOffer) {
-      if (!micEnabled || peerId === myId) return;
-      if (rtcConnections[peerId]) return rtcConnections[peerId].pc;
-
+    async function ensurePC(peerId, offer) {
+      if (!micEnabled || peerId === myId || conns[peerId]) return conns[peerId]?.pc;
       const pc = new RTCPeerConnection(RTC_CONFIG);
-      rtcConnections[peerId] = { pc, gainNode: null, audioEl: null };
-
-      localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-
-      pc.ontrack = (event) => {
-        const [remoteStream] = event.streams;
-        if (remoteStream) attachRemoteAudio(peerId, remoteStream);
+      conns[peerId] = { pc, gain: null };
+      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.onicecandidate = e => e.candidate && sendSignal({ to: peerId, kind: 'candidate', candidate: e.candidate });
+      pc.ontrack = ({ streams: [s] }) => {
+        if (!s || !audioCtx) return;
+        const a = Object.assign(new Audio(), { srcObject: s, autoplay: true, muted: true });
+        const g = audioCtx.createGain(); g.gain.value = calcGain(peerId);
+        audioCtx.createMediaStreamSource(s).connect(g).connect(audioCtx.destination);
+        conns[peerId] = { pc, gain: g, audio: a };
       };
-
-      pc.onicecandidate = (event) => {
-        if (!event.candidate) return;
-        channel.send({
-          type: 'broadcast',
-          event: 'signal',
-          payload: {
-            from: myId,
-            to: peerId,
-            kind: 'candidate',
-            candidate: event.candidate,
-          }
-        });
-      };
-
-      if (shouldCreateOffer) {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        channel.send({
-          type: 'broadcast',
-          event: 'signal',
-          payload: { from: myId, to: peerId, kind: 'offer', sdp: offer },
-        });
+      if (offer) {
+        await pc.setLocalDescription(await pc.createOffer());
+        sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription });
       }
-
       return pc;
     }
 
-    function cleanupPeer(peerId) {
-      delete peers[peerId];
-      const entry = rtcConnections[peerId];
-      if (!entry) return;
-      if (entry.gainNode) entry.gainNode.disconnect();
-      if (entry.pc) entry.pc.close();
-      delete rtcConnections[peerId];
+    function dropPeer(id) {
+      delete peers[id];
+      conns[id]?.gain?.disconnect();
+      conns[id]?.pc?.close();
+      delete conns[id];
     }
 
-    channel.on('broadcast', { event: 'move' }, ({ payload }) => {
-      if (payload.id === myId) return;
-      peers[payload.id] = { ...payload };
+    micBtn.onclick = async () => {
+      try {
+        audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume();
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micEnabled = true; micBtn.textContent = 'Mic Enabled'; micBtn.disabled = true;
+        for (const id of Object.keys(peers)) await ensurePC(id, myId < id);
+      } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
+    };
+
+    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => { if (p.id !== myId) peers[p.id] = p; });
+    ch.on('broadcast', { event: 'signal' }, async ({ payload: p }) => {
+      if (!p || p.to !== myId || !micEnabled) return;
+      const pc = conns[p.from]?.pc;
+      if (p.kind === 'offer') {
+        const rpc = await ensurePC(p.from, false);
+        await rpc.setRemoteDescription(p.sdp);
+        await rpc.setLocalDescription(await rpc.createAnswer());
+        sendSignal({ to: p.from, kind: 'answer', sdp: rpc.localDescription });
+      } else if (p.kind === 'answer' && pc) await pc.setRemoteDescription(p.sdp);
+      else if (p.kind === 'candidate' && p.candidate && pc) try { await pc.addIceCandidate(p.candidate); } catch {}
     });
 
-    channel.on('broadcast', { event: 'signal' }, async ({ payload }) => {
-      if (!payload || payload.to !== myId || !micEnabled) return;
-      const { from, kind, sdp, candidate } = payload;
+    ch.on('presence', { event: 'sync' }, async () => {
+      const ids = new Set(Object.keys(ch.presenceState()));
+      Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
+      for (const id of ids) {
+        if (id === myId) continue;
+        peers[id] ??= { id, x: 200, y: 200, color: '#9ca3af' };
+        if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
+      }
+      statusEl.textContent = `ID ${myId} • Users: ${ids.size}`;
+    });
 
-      if (kind === 'offer') {
-        const pc = await ensurePeerConnection(from, false);
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        channel.send({
-          type: 'broadcast',
-          event: 'signal',
-          payload: { from: myId, to: from, kind: 'answer', sdp: answer },
-        });
-      } else if (kind === 'answer') {
-        const entry = rtcConnections[from];
-        if (entry?.pc) {
-          await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        }
-      } else if (kind === 'candidate' && candidate) {
-        const entry = rtcConnections[from];
-        if (entry?.pc) {
-          try {
-            await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
-          } catch (_) {
-            // ignore late candidates after close
-          }
-        }
+    ch.subscribe(async s => {
+      if (s === 'SUBSCRIBED') {
+        await ch.track({ id: myId, x: me.x, y: me.y, color: me.color });
+        ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x: me.x | 0, y: me.y | 0, color: me.color } });
       }
     });
 
-    channel.on('presence', { event: 'sync' }, async () => {
-      const state = channel.presenceState();
-      const activeIds = new Set(Object.keys(state));
-
-      for (const id of Object.keys(peers)) {
-        if (!activeIds.has(id)) cleanupPeer(id);
+    function drawUser(u, isMe) {
+      if (isMe) {
+        ctx.beginPath(); ctx.arc(u.x, u.y, HEARING_RADIUS, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(96,165,250,.35)'; ctx.setLineDash([6, 6]); ctx.stroke(); ctx.setLineDash([]);
       }
-
-      for (const id of activeIds) {
-        if (id !== myId && !peers[id]) {
-          peers[id] = { id, x: 200, y: 200, color: '#9ca3af' };
-        }
-        if (micEnabled && id !== myId && myId < id && !rtcConnections[id]) {
-          await ensurePeerConnection(id, true);
-        }
-      }
-
-      statusEl.textContent = `Connected as ${myId} • Users in room: ${activeIds.size}`;
-    });
-
-    channel.subscribe(async (status) => {
-      if (status === 'SUBSCRIBED') {
-        await channel.track({ id: myId, x: me.x, y: me.y, color: me.color });
-        broadcastPosition();
-      }
-    });
-
-    let lastSent = 0;
-    function broadcastPosition() {
-      const now = Date.now();
-      if (now - lastSent < 80) return;
-      lastSent = now;
-      channel.send({
-        type: 'broadcast',
-        event: 'move',
-        payload: { id: me.id, x: Math.round(me.x), y: Math.round(me.y), color: me.color }
-      });
+      ctx.beginPath(); ctx.arc(u.x, u.y, 16, 0, Math.PI * 2);
+      ctx.fillStyle = u.color; ctx.fill(); ctx.lineWidth = isMe ? 3 : 2;
+      ctx.strokeStyle = isMe ? '#fff' : '#111827'; ctx.stroke();
+      ctx.fillStyle = '#e5e7eb'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText(isMe ? 'You' : u.id, u.x, u.y - 24);
     }
 
-    function update() {
-      const speed = 3.5;
+    (function loop() {
+      const sp = 3.5, active = ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
       let moved = false;
-
-      if (keys['arrowup'] || keys['w']) { me.y -= speed; moved = true; }
-      if (keys['arrowdown'] || keys['s']) { me.y += speed; moved = true; }
-      if (keys['arrowleft'] || keys['a']) { me.x -= speed; moved = true; }
-      if (keys['arrowright'] || keys['d']) { me.x += speed; moved = true; }
-
+      if (keys.arrowup || keys.w) { me.y -= sp; moved = true; }
+      if (keys.arrowdown || keys.s) { me.y += sp; moved = true; }
+      if (keys.arrowleft || keys.a) { me.x -= sp; moved = true; }
+      if (keys.arrowright || keys.d) { me.x += sp; moved = true; }
+      if (!active && targetPos) {
+        const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy);
+        if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; }
+        else targetPos = null;
+      }
       me.x = Math.max(20, Math.min(canvas.width - 20, me.x));
       me.y = Math.max(20, Math.min(canvas.height - 20, me.y));
 
-      if (moved) broadcastPosition();
-      updateProximityVolumes();
-    }
-
-    function drawAvatar(user, isMe) {
-      if (isMe) {
-        ctx.beginPath();
-        ctx.arc(user.x, user.y, HEARING_RADIUS, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(96, 165, 250, 0.35)';
-        ctx.setLineDash([6, 6]);
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.setLineDash([]);
+      if (moved && Date.now() - lastSent > 80) {
+        lastSent = Date.now();
+        ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x: me.x | 0, y: me.y | 0, color: me.color } });
       }
-
-      ctx.beginPath();
-      ctx.arc(user.x, user.y, 16, 0, Math.PI * 2);
-      ctx.fillStyle = user.color;
-      ctx.fill();
-      ctx.lineWidth = isMe ? 3 : 2;
-      ctx.strokeStyle = isMe ? '#ffffff' : '#111827';
-      ctx.stroke();
-
-      ctx.fillStyle = '#e5e7eb';
-      ctx.font = '11px system-ui';
-      ctx.textAlign = 'center';
-      ctx.fillText(isMe ? 'You' : user.id, user.x, user.y - 24);
-    }
-
-    function draw() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
-      ctx.lineWidth = 1;
-      for (let x = 0; x < canvas.width; x += 50) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
-      }
-      for (let y = 0; y < canvas.height; y += 50) {
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
-      }
-
-      for (const peer of Object.values(peers)) {
-        const dist = Math.hypot(me.x - peer.x, me.y - peer.y);
-        if (dist <= HEARING_RADIUS) {
-          ctx.beginPath();
-          ctx.moveTo(me.x, me.y);
-          ctx.lineTo(peer.x, peer.y);
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
-          ctx.lineWidth = 2;
-          ctx.stroke();
+      if (audioCtx) {
+        for (const [id, c] of Object.entries(conns)) {
+          c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04);
         }
-        drawAvatar(peer, false);
       }
 
-      drawAvatar(me, true);
-    }
-
-    function loop() {
-      update();
-      draw();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const p of Object.values(peers)) {
+        if (Math.hypot(me.x - p.x, me.y - p.y) <= HEARING_RADIUS) {
+          ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y);
+          ctx.strokeStyle = 'rgba(52,211,153,.7)'; ctx.lineWidth = 2; ctx.stroke();
+        }
+        drawUser(p, false);
+      }
+      drawUser(me, true);
       requestAnimationFrame(loop);
-    }
-
-    loop();
+    })();
   </script>
 </body>
 </html>
