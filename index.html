@@ -38,9 +38,8 @@
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-    const HEARING_RADIUS = 115, MOVE_MS = 250, MIN_DELTA = 6;
+    const HEARING_RADIUS = 135, MOVE_MS = 250, MIN_DELTA = 6;
 
-    // Colours mapped from zonemask.png + fallback top label [x, y] (0..1)
     const ZONES = [
       { id: 'hearth', name: 'Warm Hearth', rgb: [255, 0, 0], c: '#fca5a5', lbl: [0.14, 0.04] },
       { id: 'study', name: 'Quiet Study', rgb: [255, 102, 0], c: '#fdba74', lbl: [0.41, 0.04] },
@@ -54,21 +53,13 @@
       { id: 'workshop', name: "Maker's Workshop", rgb: [0, 0, 255], c: '#93c5fd', lbl: [0.82, 0.61] }
     ];
     const SPAWN_XS = [[0.386, 0.552], [0.651, 0.510]];
+    const inXMask = (nx, ny) => (nx > 0.365 && nx < 0.410 && ny > 0.49 && ny < 0.61) || (nx > 0.630 && nx < 0.676 && ny > 0.46 && ny < 0.57);
 
-    // Ignore printed X markers on the walkway so they never bleed into Sage Garden / Grand Atrium
-    const inXMask = (nx, ny) =>
-      (nx > 0.365 && nx < 0.410 && ny > 0.49 && ny < 0.61) ||
-      (nx > 0.630 && nx < 0.676 && ny > 0.46 && ny < 0.57);
-
-    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' }
-    });
-
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' } });
     const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
     const maskCanvas = document.createElement('canvas'), maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
     const spotCanvas = document.createElement('canvas'), spotCtx = spotCanvas.getContext('2d');
-    maskCanvas.width = spotCanvas.width = canvas.width;
-    maskCanvas.height = spotCanvas.height = canvas.height;
+    maskCanvas.width = spotCanvas.width = canvas.width; maskCanvas.height = spotCanvas.height = canvas.height;
 
     const mapImg = new Image(); mapImg.src = './virtualroommap.png';
     const maskImg = new Image(); maskImg.src = './zonemask.png';
@@ -84,10 +75,7 @@
     let myName = localStorage.getItem('roomName') || myId;
     nameInput.value = myName === myId ? '' : myName;
 
-    const spawnPt = idx => {
-      const [nx, ny] = SPAWN_XS[idx % 2];
-      return [nx * canvas.width + (Math.random() - .5) * 18, ny * canvas.height + (Math.random() - .5) * 18];
-    };
+    const spawnPt = idx => { const [nx, ny] = SPAWN_XS[idx % 2]; return [nx * canvas.width + (Math.random() - .5) * 18, ny * canvas.height + (Math.random() - .5) * 18]; };
     const [sx, sy] = spawnPt(0);
     const me = { id: myId, name: myName, x: sx, y: sy, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
     const peers = {}, conns = {}, keys = {};
@@ -97,53 +85,37 @@
     const matchZone = (r, g, b) => {
       if (r > 235 && g > 235 && b > 235) return null;
       let best = null, bestDist = 95 * 95;
-      for (const z of ZONES) {
-        const d = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
-        if (d < bestDist) { bestDist = d; best = z; }
-      }
+      for (const z of ZONES) { const d = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2; if (d < bestDist) { bestDist = d; best = z; } }
       return best;
     };
 
     maskImg.onload = () => {
       const w = maskCanvas.width, h = maskCanvas.height;
-      maskCtx.clearRect(0, 0, w, h);
-      maskCtx.drawImage(maskImg, 0, 0, w, h);
-      const d = maskCtx.getImageData(0, 0, w, h).data;
-      const buckets = {}, bounds = {};
-      for (const z of ZONES) {
-        buckets[z.id] = new Uint8ClampedArray(d.length);
-        bounds[z.id] = { minY: h, sumX: 0, count: 0 };
-      }
-
+      maskCtx.clearRect(0, 0, w, h); maskCtx.drawImage(maskImg, 0, 0, w, h);
+      const d = maskCtx.getImageData(0, 0, w, h).data, buckets = {}, bounds = {};
+      for (const z of ZONES) { buckets[z.id] = new Uint8ClampedArray(d.length); bounds[z.id] = { minY: h, sumX: 0, count: 0 }; }
       for (let y = 0; y < h; y++) {
         const ny = y / h;
         for (let x = 0; x < w; x++) {
           if (inXMask(x / w, ny)) continue;
-          const i = (y * w + x) * 4;
-          const z = matchZone(d[i], d[i + 1], d[i + 2]);
+          const i = (y * w + x) * 4, z = matchZone(d[i], d[i + 1], d[i + 2]);
           if (!z) continue;
-          const out = buckets[z.id];
-          out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255;
-          const bnd = bounds[z.id];
-          if (y < bnd.minY) bnd.minY = y;
-          bnd.sumX += x; bnd.count++;
+          const out = buckets[z.id]; out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255;
+          const bnd = bounds[z.id]; if (y < bnd.minY) bnd.minY = y; bnd.sumX += x; bnd.count++;
         }
       }
-
       for (const z of ZONES) {
         const c = document.createElement('canvas'); c.width = w; c.height = h;
         c.getContext('2d').putImageData(new ImageData(buckets[z.id], w, h), 0, 0);
         zoneAlphaCache[z.id] = c;
-        const bnd = bounds[z.id];
-        if (bnd.count) zoneTops[z.id] = [bnd.sumX / bnd.count, Math.max(18, bnd.minY + 18)];
+        const bnd = bounds[z.id]; if (bnd.count) zoneTops[z.id] = [bnd.sumX / bnd.count, Math.max(18, bnd.minY + 18)];
       }
       maskReady = true;
     };
 
     const getZone = u => {
       if (!maskReady) return null;
-      const px = Math.max(0, Math.min(maskCanvas.width - 1, u.x | 0));
-      const py = Math.max(0, Math.min(maskCanvas.height - 1, u.y | 0));
+      const px = Math.max(0, Math.min(maskCanvas.width - 1, u.x | 0)), py = Math.max(0, Math.min(maskCanvas.height - 1, u.y | 0));
       if (inXMask(px / maskCanvas.width, py / maskCanvas.height)) return null;
       const [r, g, b] = maskCtx.getImageData(px, py, 1, 1).data;
       return matchZone(r, g, b);
@@ -158,7 +130,7 @@
       const p = peers[id]; if (!p) return 0;
       const za = getZone(me), zb = getZone(p), d = Math.hypot(me.x - p.x, me.y - p.y);
       if (za && zb) return za.id === zb.id ? 1 : 0;
-      if (za || zb) return Math.max(0, 1 - d / HEARING_RADIUS) * 0.35;
+      if (za || zb) return Math.max(0.15, 1 - d / HEARING_RADIUS) * 0.4;
       return d >= HEARING_RADIUS ? 0 : Math.pow(1 - d / HEARING_RADIUS, 1.5);
     };
 
@@ -166,6 +138,7 @@
     const setKey = (k, v) => { if (v) targetPos = null; keys[k] = v; };
     window.addEventListener('keydown', e => { if (!isTyping()) setKey(e.key.toLowerCase(), true); });
     window.addEventListener('keyup', e => { if (!isTyping()) setKey(e.key.toLowerCase(), false); });
+    window.addEventListener('pointerdown', () => { if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); });
 
     lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock: On' : 'Lock: Off'; lockBtn.classList.toggle('on', locked); };
     dimBtn.onclick = () => { spotlight = !spotlight; dimBtn.textContent = spotlight ? 'Spotlight: On' : 'Spotlight: Off'; dimBtn.classList.toggle('on', spotlight); };
@@ -184,26 +157,25 @@
     function sendChat() { const txt = chatInput.value.trim(); if (!txt) return; me.msg = txt; me.msgUntil = Date.now() + 5000; ch.send({ type: 'broadcast', event: 'chat', payload: { from: myId, text: txt } }); chatInput.value = ''; }
     sendChatBtn.onclick = sendChat;
     chatInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') sendChat(); });
-
     async function applyName() { myName = (nameInput.value.trim() || myId).slice(0, 16); me.name = myName; try { localStorage.setItem('roomName', myName); } catch {} await ch.track(payloadMe()); sendMove(true); }
     saveNameBtn.onclick = applyName;
     nameInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); applyName(); nameInput.blur(); } });
     nameInput.addEventListener('change', applyName);
-
     document.querySelectorAll('.pad button').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setKey(k, true); }; b.onpointerup = b.onpointercancel = () => setKey(k, false); });
     canvas.onpointerdown = e => { if (locked) return; const r = canvas.getBoundingClientRect(); targetPos = { x: Math.max(18, Math.min(canvas.width - 18, (e.clientX - r.left) * canvas.width / r.width)), y: Math.max(18, Math.min(canvas.height - 18, (e.clientY - r.top) * canvas.height / r.height)) }; };
 
     async function ensurePC(peerId, offer) {
       if (!micEnabled || peerId === myId || conns[peerId]) return conns[peerId]?.pc;
-      const pc = new RTCPeerConnection(RTC_CONFIG); conns[peerId] = { pc, gain: null };
+      const pc = new RTCPeerConnection(RTC_CONFIG); conns[peerId] = { pc, gain: null, state: 'new' };
       localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.onconnectionstatechange = () => { if (conns[peerId]) conns[peerId].state = pc.connectionState; };
       pc.onicecandidate = e => e.candidate && sendSignal({ to: peerId, kind: 'candidate', candidate: e.candidate });
       pc.ontrack = ({ streams: [s] }) => {
         if (!s || !audioCtx) return;
         const a = Object.assign(new Audio(), { srcObject: s, autoplay: true, muted: true });
         const g = audioCtx.createGain(); g.gain.value = calcGain(peerId);
         audioCtx.createMediaStreamSource(s).connect(g).connect(audioCtx.destination);
-        conns[peerId] = { pc, gain: g, audio: a };
+        conns[peerId] = { pc, gain: g, audio: a, state: pc.connectionState };
       };
       if (offer) { await pc.setLocalDescription(await pc.createOffer()); sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription }); }
       return pc;
@@ -228,39 +200,38 @@
         if (meta.name) peers[id].name = meta.name;
         if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
       }
-      const z = getZone(me); statusEl.textContent = `${z ? z.name : 'Walkway'} • Users: ${ids.size}`;
+      const z = getZone(me), pcStates = Object.values(conns).map(c => c.state).join(',') || 'none';
+      statusEl.textContent = `${z ? z.name : 'Walkway'} • Users: ${ids.size} • RTC: ${pcStates}`;
     });
     ch.subscribe(async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
 
     micBtn.onclick = async () => {
-      try { audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume(); localStream = await navigator.mediaDevices.getUserMedia({ audio: true }); micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false; for (const id of Object.keys(peers)) await ensurePC(id, myId < id); }
-      catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
+      try {
+        audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume();
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false;
+        for (const id of Object.keys(peers)) await ensurePC(id, myId < id);
+      } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
     };
     addEventListener('pagehide', () => { Object.keys(conns).forEach(dropPeer); localStream?.getTracks().forEach(t => t.stop()); sb.removeChannel(ch); });
 
     function drawMap(myZone) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (mapImg.complete && mapImg.naturalWidth) ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
-
       if (spotlight && maskReady) {
-        spotCtx.globalCompositeOperation = 'source-over';
-        spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
-        spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)';
-        spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.globalCompositeOperation = 'source-over'; spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)'; spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
         spotCtx.globalCompositeOperation = 'destination-out';
         if (myZone && zoneAlphaCache[myZone.id]) spotCtx.drawImage(zoneAlphaCache[myZone.id], 0, 0);
         else { spotCtx.beginPath(); spotCtx.arc(me.x, me.y, HEARING_RADIUS * 1.1, 0, Math.PI * 2); spotCtx.fill(); }
         ctx.drawImage(spotCanvas, 0, 0);
       }
-
       ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
       for (const z of ZONES) {
-        const [x, y] = zoneTops[z.id];
-        const active = myZone?.id === z.id, w = ctx.measureText(z.name).width + 18;
+        const [x, y] = zoneTops[z.id], active = myZone?.id === z.id, w = ctx.measureText(z.name).width + 18;
         ctx.fillStyle = active ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.68)';
         ctx.beginPath(); ctx.roundRect(x - w / 2, y - 13, w, 20, 8); ctx.fill();
-        ctx.fillStyle = active ? '#fff' : z.c;
-        ctx.fillText(z.name, x, y + 1);
+        ctx.fillStyle = active ? '#fff' : z.c; ctx.fillText(z.name, x, y + 1);
       }
     }
 
@@ -286,7 +257,6 @@
 
       const myZone = getZone(me);
       drawMap(myZone);
-
       for (const p of Object.values(peers)) {
         p.x += (p.tx - p.x) * 0.2; p.y += (p.ty - p.y) * 0.2;
         if (canHear(me, p)) { ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y); ctx.strokeStyle = 'rgba(110,231,183,.75)'; ctx.lineWidth = 2.5; ctx.stroke(); }
