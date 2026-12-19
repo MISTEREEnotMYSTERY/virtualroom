@@ -6,14 +6,14 @@
   <title>Virtual Room Map</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <style>
-    body{margin:0;background:#11151c;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
+    body{margin:0;background:#0d1117;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
     .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#cbd5e1;flex-wrap:wrap;justify-content:center;position:relative;z-index:10}
     input{background:#1b2230;color:#f5f2eb;border:1px solid #475569;border-radius:8px;padding:7px 10px;width:125px}
     button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;touch-action:none}
     button:disabled{background:#059669;cursor:default}
     button.on{background:#d97706}
     button.muted{background:#dc2626}
-    canvas{background:#181e29;border:2px solid #334155;border-radius:14px;max-width:96vw;height:auto;touch-action:none;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+    canvas{background:#141a24;border:2px solid #334155;border-radius:14px;max-width:96vw;height:auto;touch-action:none;box-shadow:0 12px 30px rgba(0,0,0,.5)}
   </style>
 </head>
 <body>
@@ -23,7 +23,7 @@
     <button id="micBtn" type="button">Enable Mic</button>
     <button id="muteBtn" type="button" disabled>Mute</button>
     <button id="lockBtn" type="button">Lock: Off</button>
-    <button id="zonesBtn" type="button" class="on">Zones: On</button>
+    <button id="dimBtn" type="button" class="on">Spotlight: On</button>
     <span id="status">Connecting...</span>
   </div>
   <canvas id="room" width="1024" height="576"></canvas>
@@ -36,57 +36,101 @@
   </div>
   <script>
     const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
-    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+    const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
     const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
     const HEARING_RADIUS = 115, MOVE_MS = 250, MIN_DELTA = 6;
 
-    // Polygonal [x, y] vertices normalized 0..1000 matching virtualroommap.png
+    // Colours mapped from zonemask.png
     const ZONES = [
-      { id: 'hearth', name: 'Warm Hearth', c: '#fbbf24', pts: [[12,18],[275,18],[275,195],[248,268],[165,288],[12,288]] },
-      { id: 'study', name: 'Quiet Study', c: '#93c5fd', pts: [[282,18],[534,18],[534,230],[490,282],[335,282],[282,205]] },
-      { id: 'observatory', name: 'Star Observatory', c: '#a5b4fc', pts: [[542,18],[762,18],[762,215],[715,282],[590,282],[542,225]] },
-      { id: 'arcade', name: 'Pixel Arcade', c: '#f472b6', pts: [[770,18],[992,18],[992,288],[845,288],[770,220]] },
-      { id: 'garden', name: 'Sage Garden', c: '#6ee7b7', pts: [[12,295],[245,295],[352,382],[352,555],[260,618],[12,618]] },
-      { id: 'atrium', name: 'Grand Atrium', c: '#fde68a', pts: [[368,295],[636,295],[678,395],[655,585],[555,655],[448,655],[352,585],[332,395]] },
-      { id: 'lounge', name: 'Plum Lounge', c: '#e9d5ff', pts: [[755,295],[992,295],[992,608],[730,608],[682,420]] },
-      { id: 'grove', name: 'Enchanted Grove', c: '#34d399', pts: [[12,625],[265,625],[352,705],[352,985],[12,985]] },
-      { id: 'pier', name: 'Sunset Pier', c: '#fb923c', pts: [[362,672],[648,672],[648,985],[362,985]] },
-      { id: 'workshop', name: "Maker's Workshop", c: '#facc15', pts: [[662,618],[992,618],[992,985],[662,985]] }
+      { id: 'hearth', name: 'Warm Hearth', rgb: [255, 0, 0] },
+      { id: 'study', name: 'Quiet Study', rgb: [255, 102, 0] },
+      { id: 'observatory', name: 'Star Observatory', rgb: [255, 255, 0] },
+      { id: 'arcade', name: 'Pixel Arcade', rgb: [0, 255, 0] },
+      { id: 'garden', name: 'Sage Garden', rgb: [0, 0, 0] },
+      { id: 'atrium', name: 'Grand Atrium', rgb: [128, 128, 128] },
+      { id: 'lounge', name: 'Plum Lounge', rgb: [0, 255, 255] },
+      { id: 'grove', name: 'Enchanted Grove', rgb: [255, 0, 255] },
+      { id: 'pier', name: 'Sunset Pier', rgb: [153, 0, 255] },
+      { id: 'workshop', name: "Maker's Workshop", rgb: [0, 0, 255] }
     ];
+    // Two X spawn points (normalized 0..1)
+    const SPAWN_XS = [[0.386, 0.552], [0.651, 0.510]];
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' }
     });
 
     const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
+    const maskCanvas = document.createElement('canvas'), maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    const spotCanvas = document.createElement('canvas'), spotCtx = spotCanvas.getContext('2d');
+    maskCanvas.width = spotCanvas.width = canvas.width;
+    maskCanvas.height = spotCanvas.height = canvas.height;
+
     const mapImg = new Image(); mapImg.src = './virtualroommap.png';
+    const maskImg = new Image(); maskImg.src = './zonemask.png';
+    let maskReady = false, zoneAlphaCache = {};
+
     const nameInput = document.getElementById('nameInput'), saveNameBtn = document.getElementById('saveNameBtn');
     const chatInput = document.getElementById('chatInput'), sendChatBtn = document.getElementById('sendChatBtn');
     const micBtn = document.getElementById('micBtn'), muteBtn = document.getElementById('muteBtn');
-    const lockBtn = document.getElementById('lockBtn'), zonesBtn = document.getElementById('zonesBtn'), statusEl = document.getElementById('status');
+    const lockBtn = document.getElementById('lockBtn'), dimBtn = document.getElementById('dimBtn'), statusEl = document.getElementById('status');
 
     const myId = 'u-' + Math.random().toString(36).slice(2, 6);
     let myName = localStorage.getItem('roomName') || myId;
     nameInput.value = myName === myId ? '' : myName;
 
-    const me = { id: myId, name: myName, x: 512 + (Math.random() - .5) * 60, y: 288 + (Math.random() - .5) * 50, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
+    const spawnPt = idx => {
+      const [nx, ny] = SPAWN_XS[idx % 2];
+      return [nx * canvas.width + (Math.random() - .5) * 18, ny * canvas.height + (Math.random() - .5) * 18];
+    };
+    const [sx, sy] = spawnPt(0);
+    const me = { id: myId, name: myName, x: sx, y: sy, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
     const peers = {}, conns = {}, keys = {};
-    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, showZones = true, targetPos = null;
+    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, spotlight = true, targetPos = null, spawned = false;
     let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
-    const toPxPts = pts => pts.map(([x, y]) => [x * canvas.width / 1000, y * canvas.height / 1000]);
-    const inPoly = (x, y, pts) => {
-      let inside = false;
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-        const [xi, yi] = pts[i], [xj, yj] = pts[j];
-        if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi)) inside = !inside;
+    maskImg.onload = () => {
+      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+      maskCtx.drawImage(maskImg, 0, 0, maskCanvas.width, maskCanvas.height);
+      const data = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+      const d = data.data, buckets = {};
+      for (const z of ZONES) buckets[z.id] = new Uint8ClampedArray(d.length);
+
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (r > 235 && g > 235 && b > 235) continue; // white walkway
+        let best = null, bestDist = 140 * 140;
+        for (const z of ZONES) {
+          const dist = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
+          if (dist < bestDist) { bestDist = dist; best = z; }
+        }
+        if (best) {
+          const out = buckets[best.id];
+          out[i] = 255; out[i + 1] = 255; out[i + 2] = 255; out[i + 3] = 255;
+        }
       }
-      return inside;
+      for (const z of ZONES) {
+        const c = document.createElement('canvas'); c.width = maskCanvas.width; c.height = maskCanvas.height;
+        c.getContext('2d').putImageData(new ImageData(buckets[z.id], maskCanvas.width, maskCanvas.height), 0, 0);
+        zoneAlphaCache[z.id] = c;
+      }
+      maskReady = true;
     };
+
     const getZone = u => {
-      const nx = u.x / canvas.width * 1000, ny = u.y / canvas.height * 1000;
-      return ZONES.find(z => inPoly(nx, ny, z.pts));
+      if (!maskReady) return null;
+      const px = Math.max(0, Math.min(maskCanvas.width - 1, u.x | 0));
+      const py = Math.max(0, Math.min(maskCanvas.height - 1, u.y | 0));
+      const [r, g, b] = maskCtx.getImageData(px, py, 1, 1).data;
+      if (r > 235 && g > 235 && b > 235) return null;
+      let best = null, bestDist = 140 * 140;
+      for (const z of ZONES) {
+        const dist = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2;
+        if (dist < bestDist) { bestDist = dist; best = z; }
+      }
+      return best;
     };
+
     const canHear = (a, b) => {
       const za = getZone(a), zb = getZone(b);
       if (za && zb) return za.id === zb.id;
@@ -106,7 +150,7 @@
     window.addEventListener('keyup', e => { if (!isTyping()) setKey(e.key.toLowerCase(), false); });
 
     lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock: On' : 'Lock: Off'; lockBtn.classList.toggle('on', locked); };
-    zonesBtn.onclick = () => { showZones = !showZones; zonesBtn.textContent = showZones ? 'Zones: On' : 'Zones: Off'; zonesBtn.classList.toggle('on', showZones); };
+    dimBtn.onclick = () => { spotlight = !spotlight; dimBtn.textContent = spotlight ? 'Spotlight: On' : 'Spotlight: Off'; dimBtn.classList.toggle('on', spotlight); };
     muteBtn.onclick = () => { muted = !muted; localStream?.getAudioTracks().forEach(t => t.enabled = !muted); muteBtn.textContent = muted ? 'Muted' : 'Mute'; muteBtn.classList.toggle('muted', muted); };
 
     const ch = sb.channel('cosy-room-map', { config: { presence: { key: myId } } });
@@ -158,14 +202,18 @@
     });
     ch.on('presence', { event: 'sync' }, async () => {
       const state = ch.presenceState(), ids = new Set(Object.keys(state));
+      if (!spawned) {
+        [me.x, me.y] = spawnPt(ids.size); spawned = true;
+        await ch.track(payloadMe()); sendMove(true);
+      }
       Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
       for (const id of ids) {
         if (id === myId) continue; const meta = state[id]?.[0] || {};
-        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? 512, y: meta.y ?? 288, tx: meta.x ?? 512, ty: meta.y ?? 288, color: meta.color || '#9ca3af', msg: '', msgUntil: 0 };
+        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? me.x, y: meta.y ?? me.y, tx: meta.x ?? me.x, ty: meta.y ?? me.y, color: meta.color || '#9ca3af', msg: '', msgUntil: 0 };
         if (meta.name) peers[id].name = meta.name;
         if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
       }
-      const z = getZone(me); statusEl.textContent = `${z ? z.name : 'Pathways'} • Users: ${ids.size}`;
+      const z = getZone(me); statusEl.textContent = `${z ? z.name : 'Walkway'} • Users: ${ids.size}`;
     });
     ch.subscribe(async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
 
@@ -175,25 +223,25 @@
     };
     addEventListener('pagehide', () => { Object.keys(conns).forEach(dropPeer); localStream?.getTracks().forEach(t => t.stop()); sb.removeChannel(ch); });
 
-    function tracePoly(pts) {
-      ctx.beginPath();
-      pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-      ctx.closePath();
-    }
+    function drawMap(myZone) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!mapImg.complete || !mapImg.naturalWidth) return;
+      ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
+      if (!spotlight || !maskReady) return;
 
-    function drawZones(myZone) {
-      if (!showZones) return;
-      for (const z of ZONES) {
-        const pxPts = toPxPts(z.pts), active = myZone?.id === z.id;
-        tracePoly(pxPts);
-        ctx.fillStyle = active ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.12)';
-        ctx.strokeStyle = z.c; ctx.globalAlpha = active ? 0.95 : 0.45; ctx.lineWidth = active ? 3 : 1.5;
-        ctx.fill(); ctx.stroke();
-        const cx = pxPts.reduce((s, [x]) => s + x, 0) / pxPts.length;
-        const cy = pxPts.reduce((s, [, y]) => s + y, 0) / pxPts.length;
-        ctx.globalAlpha = 1; ctx.fillStyle = z.c; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
-        ctx.fillText(z.name, cx, cy - pxPts.length * 0 + 18);
+      // Dim whole room, then carve out active zone (or local hearing circle on walkway)
+      spotCtx.globalCompositeOperation = 'source-over';
+      spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
+      spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)';
+      spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
+
+      spotCtx.globalCompositeOperation = 'destination-out';
+      if (myZone && zoneAlphaCache[myZone.id]) {
+        spotCtx.drawImage(zoneAlphaCache[myZone.id], 0, 0);
+      } else {
+        spotCtx.beginPath(); spotCtx.arc(me.x, me.y, HEARING_RADIUS * 1.1, 0, Math.PI * 2); spotCtx.fill();
       }
+      ctx.drawImage(spotCanvas, 0, 0);
     }
 
     function drawUser(u, isMe, inZone) {
@@ -217,9 +265,7 @@
       if (moved) { pendingStop = true; sendMove(false); } else if (pendingStop) sendMove(true);
 
       const myZone = getZone(me);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (mapImg.complete && mapImg.naturalWidth) ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
-      drawZones(myZone);
+      drawMap(myZone);
 
       for (const p of Object.values(peers)) {
         p.x += (p.tx - p.x) * 0.2; p.y += (p.ty - p.y) * 0.2;
