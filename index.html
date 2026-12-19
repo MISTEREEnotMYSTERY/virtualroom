@@ -8,15 +8,19 @@
   <style>
     body{margin:0;background:#111827;color:#f9fafb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:10px}
     .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#9ca3af;flex-wrap:wrap;justify-content:center}
+    input{background:#1f2937;color:#f9fafb;border:1px solid #4b5563;border-radius:8px;padding:7px 10px;width:130px}
     button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;touch-action:none}
     button:disabled{background:#059669;cursor:default}
     button.on{background:#d97706}
+    button.muted{background:#dc2626}
     canvas{background:#1f2937;border:2px solid #374151;border-radius:12px;max-width:95vw;height:auto;touch-action:none}
   </style>
 </head>
 <body>
   <div class="bar">
-    <button id="micBtn">Enable Mic &amp; Audio</button>
+    <input id="nameInput" maxlength="16" placeholder="Your name" />
+    <button id="micBtn">Enable Mic</button>
+    <button id="muteBtn" disabled>Mute</button>
     <button id="lockBtn">Lock Pos: Off</button>
     <span id="status">Connecting...</span>
   </div>
@@ -35,17 +39,47 @@
     });
 
     const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
-    const statusEl = document.getElementById('status'), micBtn = document.getElementById('micBtn'), lockBtn = document.getElementById('lockBtn');
+    const nameInput = document.getElementById('nameInput'), micBtn = document.getElementById('micBtn');
+    const muteBtn = document.getElementById('muteBtn'), lockBtn = document.getElementById('lockBtn'), statusEl = document.getElementById('status');
+
     const myId = 'u-' + Math.random().toString(36).slice(2, 6);
-    const me = { id: myId, x: 100 + Math.random() * 500, y: 100 + Math.random() * 250, color: `hsl(${Math.random()*360|0},75%,60%)` };
+    let myName = localStorage.getItem('roomName') || myId;
+    nameInput.value = myName === myId ? '' : myName;
+
+    const me = { id: myId, name: myName, x: 100 + Math.random() * 500, y: 100 + Math.random() * 250, color: `hsl(${Math.random()*360|0},75%,60%)` };
     const peers = {}, conns = {}, keys = {};
-    let localStream, audioCtx, micEnabled = false, locked = false, targetPos = null;
+    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, targetPos = null;
     let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
 
     const setKey = (k, v) => { if (v) targetPos = null; keys[k] = v; };
-    onkeydown = e => setKey(e.key.toLowerCase(), true);
-    onkeyup = e => setKey(e.key.toLowerCase(), false);
+    onkeydown = e => document.activeElement !== nameInput && setKey(e.key.toLowerCase(), true);
+    onkeyup = e => document.activeElement !== nameInput && setKey(e.key.toLowerCase(), false);
+
     lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock Pos: On' : 'Lock Pos: Off'; lockBtn.classList.toggle('on', locked); };
+    muteBtn.onclick = () => {
+      muted = !muted;
+      localStream?.getAudioTracks().forEach(t => t.enabled = !muted);
+      muteBtn.textContent = muted ? 'Muted' : 'Mute';
+      muteBtn.classList.toggle('muted', muted);
+    };
+
+    const ch = sb.channel('virtual-room-1', { config: { presence: { key: myId } } });
+    const payloadMe = () => ({ id: myId, name: me.name, x: me.x | 0, y: me.y | 0, color: me.color });
+    const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
+    const sendMove = force => {
+      const now = Date.now(), x = me.x | 0, y = me.y | 0;
+      if (!force && (now - lastSent < MOVE_MS || Math.hypot(x - lastSentX, y - lastSentY) < MIN_DELTA)) return;
+      lastSent = now; lastSentX = x; lastSentY = y; pendingStop = false;
+      ch.send({ type: 'broadcast', event: 'move', payload: payloadMe() });
+    };
+
+    nameInput.onchange = nameInput.onblur = async () => {
+      myName = (nameInput.value.trim() || myId).slice(0, 16);
+      me.name = myName;
+      localStorage.setItem('roomName', myName);
+      await ch.track(payloadMe());
+      sendMove(true);
+    };
 
     document.querySelectorAll('.pad button').forEach(b => {
       const k = b.dataset.k;
@@ -60,15 +94,6 @@
         x: Math.max(20, Math.min(canvas.width - 20, (e.clientX - r.left) * canvas.width / r.width)),
         y: Math.max(20, Math.min(canvas.height - 20, (e.clientY - r.top) * canvas.height / r.height))
       };
-    };
-
-    const ch = sb.channel('virtual-room-1', { config: { presence: { key: myId } } });
-    const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
-    const sendMove = force => {
-      const now = Date.now(), x = me.x | 0, y = me.y | 0;
-      if (!force && (now - lastSent < MOVE_MS || Math.hypot(x - lastSentX, y - lastSentY) < MIN_DELTA)) return;
-      lastSent = now; lastSentX = x; lastSentY = y; pendingStop = false;
-      ch.send({ type: 'broadcast', event: 'move', payload: { id: myId, x, y, color: me.color } });
     };
 
     const calcGain = id => {
@@ -100,7 +125,7 @@
       try {
         audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume();
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        micEnabled = true; micBtn.textContent = 'Mic Enabled'; micBtn.disabled = true;
+        micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false;
         for (const id of Object.keys(peers)) await ensurePC(id, myId < id);
       } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
     };
@@ -108,7 +133,7 @@
     ch.on('broadcast', { event: 'move' }, ({ payload: p }) => {
       if (p.id === myId) return;
       const cur = peers[p.id];
-      peers[p.id] = { id: p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color };
+      peers[p.id] = { id: p.id, name: p.name || p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color };
     });
 
     ch.on('broadcast', { event: 'signal' }, async ({ payload: p }) => {
@@ -124,18 +149,26 @@
     });
 
     ch.on('presence', { event: 'sync' }, async () => {
-      const ids = new Set(Object.keys(ch.presenceState()));
+      const state = ch.presenceState(), ids = new Set(Object.keys(state));
       Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
       for (const id of ids) {
         if (id === myId) continue;
-        peers[id] ??= { id, x: 200, y: 200, tx: 200, ty: 200, color: '#9ca3af' };
+        const meta = state[id]?.[0] || {};
+        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? 200, y: meta.y ?? 200, tx: meta.x ?? 200, ty: meta.y ?? 200, color: meta.color || '#9ca3af' };
+        if (meta.name) peers[id].name = meta.name;
         if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
       }
-      statusEl.textContent = `ID ${myId} • Users: ${ids.size}`;
+      statusEl.textContent = `Users: ${ids.size}`;
     });
 
     ch.subscribe(async s => {
-      if (s === 'SUBSCRIBED') { await ch.track({ id: myId, x: me.x, y: me.y, color: me.color }); sendMove(true); }
+      if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); }
+    });
+
+    addEventListener('pagehide', () => {
+      Object.keys(conns).forEach(dropPeer);
+      localStream?.getTracks().forEach(t => t.stop());
+      sb.removeChannel(ch);
     });
 
     function drawUser(u, isMe) {
@@ -147,7 +180,7 @@
       ctx.fillStyle = u.color; ctx.fill(); ctx.lineWidth = isMe ? 3 : 2;
       ctx.strokeStyle = isMe ? '#fff' : '#111827'; ctx.stroke();
       ctx.fillStyle = '#e5e7eb'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(isMe ? 'You' : u.id, u.x, u.y - 24);
+      ctx.fillText(isMe ? `${u.name} (You)` : u.name, u.x, u.y - 24);
     }
 
     (function loop() {
@@ -172,8 +205,7 @@
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const p of Object.values(peers)) {
-        p.x += (p.tx - p.x) * 0.2;
-        p.y += (p.ty - p.y) * 0.2;
+        p.x += (p.tx - p.x) * 0.2; p.y += (p.ty - p.y) * 0.2;
         if (Math.hypot(me.x - p.x, me.y - p.y) <= HEARING_RADIUS) {
           ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y);
           ctx.strokeStyle = 'rgba(52,211,153,.7)'; ctx.lineWidth = 2; ctx.stroke();
