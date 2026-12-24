@@ -1,48 +1,271 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Kingdom Vale</title>
-<link rel="stylesheet" href="styles.css">
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Virtual Room Map</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
+  <style>
+    body{margin:0;background:#0d1117;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
+    .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#cbd5e1;flex-wrap:wrap;justify-content:center;position:relative;z-index:10}
+    input{background:#1b2230;color:#f5f2eb;border:1px solid #475569;border-radius:8px;padding:7px 10px;width:125px}
+    button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;touch-action:none}
+    button:disabled{background:#059669;cursor:default}
+    button.on{background:#d97706}
+    button.muted{background:#dc2626}
+    canvas{background:#141a24;border:2px solid #334155;border-radius:14px;max-width:96vw;height:auto;touch-action:none;box-shadow:0 12px 30px rgba(0,0,0,.5)}
+  </style>
 </head>
 <body>
-<canvas id="game" aria-label="Game map. Drag or use arrow keys to move, scroll or pinch to zoom."></canvas>
-<header id="resources">
-  <span>🪙 <b>500</b> Gold</span><span>🪵 <b>300</b> Wood</span><span>🪨 <b>200</b> Stone</span><span>🌾 <b>150</b> Food</span>
-</header>
-<div id="clock">☀️ Day 1, 08:00</div>
-<button id="settingsBtn" aria-label="Settings">⚙️</button>
-<nav id="buildings" aria-label="Buildings"><button id="buildToggle" aria-expanded="false"><span>🔨</span>Build</button><div id="buildList" hidden></div></nav>
-<aside id="panel" hidden>
-  <button id="close" aria-label="Close">✕</button>
-  <h2 id="pName"></h2><p id="pLevel"></p><p id="pDesc"></p>
-  <p><b>Produces:</b> <span id="pProd"></span></p>
-  <p><b>Status:</b> <span id="pStatus"></span></p>
-  <div id="econ" hidden><p id="ready"></p><p id="cost"></p><button id="collect">Collect</button> <button id="upgrade">Upgrade</button><hr></div>
-  <button id="move">Move</button> <button id="rotate">Rotate</button> <button id="remove">Remove</button>
-</aside>
-<div id="placebar" hidden><p id="placeMsg" role="status"></p><button id="ok">Confirm</button> <button id="turn">Rotate</button> <button id="cancel">Cancel</button></div>
-<dialog id="confirmRemove"><form method="dialog"><p id="confirmText"></p><button value="no">Keep it</button> <button value="yes">Remove</button></form></dialog>
-<div id="zoom"><button data-zoom="0.8" aria-label="Zoom in">+</button><button data-zoom="1.25" aria-label="Zoom out">−</button></div>
-<button id="resume" hidden>▶ Play here</button>
-<div id="saveState" role="status"></div>
-<div id="toast" role="status"></div>
-<dialog id="settings">
-  <h2>Settings</h2>
-  <label><input type="checkbox" id="shadows" checked> Shadows</label>
-  <label><input type="checkbox" id="motion" checked> Water movement</label>
-  <button id="recentre">Return to base</button>
-  <p id="who"></p>
-  <div id="devClock" hidden><p>Developer: skip time</p><button data-minutes="60">+1 hour</button> <button data-minutes="1440">+1 day</button></div>
-  <button id="logout">Log out</button>
-  <form method="dialog"><button>Close</button></form>
-</dialog>
-<div id="loading"><div>🏰</div><h1>Kingdom Vale</h1><progress max="100" value="5"></progress><p>Loading the map…</p></div>
-<script>
-if(location.protocol==='file:')document.querySelector('#loading p').textContent='Please start a local server (see README). Opening the file directly will not work.';
-</script>
-<script type="module" src="js/guard.js" onerror="document.querySelector('#loading p').textContent='The game could not load. Check your internet connection and refresh.'"></script>
+  <div class="bar">
+    <input id="nameInput" type="text" maxlength="16" autocomplete="off" placeholder="Your name" />
+    <button id="saveNameBtn" type="button">Set</button>
+    <button id="micBtn" type="button">Enable Mic</button>
+    <button id="muteBtn" type="button" disabled>Mute</button>
+    <button id="lockBtn" type="button">Lock: Off</button>
+    <button id="dimBtn" type="button" class="on">Spotlight: On</button>
+    <span id="status">Connecting...</span>
+  </div>
+  <canvas id="room" width="1024" height="576"></canvas>
+  <div class="bar">
+    <input id="chatInput" type="text" maxlength="80" style="width:240px" placeholder="Say something in this space..." />
+    <button id="sendChatBtn" type="button">Send</button>
+  </div>
+  <div class="pad">
+    <button type="button" data-k="arrowleft">◀</button><button type="button" data-k="arrowup">▲</button><button type="button" data-k="arrowdown">▼</button><button type="button" data-k="arrowright">▶</button>
+  </div>
+  <script>
+    const SUPABASE_URL = 'https://ueevcuxammrjncdpbaqp.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_Ki4WDE77kkC3eP7Kw2A40g_VdbFUbbx';
+    const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+    const HEARING_RADIUS = 135, MOVE_MS = 250, MIN_DELTA = 6;
+
+    const ZONES = [
+      { id: 'hearth', name: 'Warm Hearth', rgb: [255, 0, 0], c: '#fca5a5', lbl: [0.14, 0.04] },
+      { id: 'study', name: 'Quiet Study', rgb: [255, 102, 0], c: '#fdba74', lbl: [0.41, 0.04] },
+      { id: 'observatory', name: 'Star Observatory', rgb: [255, 255, 0], c: '#fde047', lbl: [0.64, 0.04] },
+      { id: 'arcade', name: 'Pixel Arcade', rgb: [0, 255, 0], c: '#86efac', lbl: [0.87, 0.04] },
+      { id: 'garden', name: 'Sage Garden', rgb: [0, 0, 0], c: '#6ee7b7', lbl: [0.18, 0.33] },
+      { id: 'atrium', name: 'Grand Atrium', rgb: [128, 128, 128], c: '#e2e8f0', lbl: [0.52, 0.36] },
+      { id: 'lounge', name: 'Plum Lounge', rgb: [0, 255, 255], c: '#67e8f9', lbl: [0.83, 0.34] },
+      { id: 'grove', name: 'Enchanted Grove', rgb: [255, 0, 255], c: '#f0abfc', lbl: [0.18, 0.66] },
+      { id: 'pier', name: 'Sunset Pier', rgb: [153, 0, 255], c: '#d8b4fe', lbl: [0.50, 0.72] },
+      { id: 'workshop', name: "Maker's Workshop", rgb: [0, 0, 255], c: '#93c5fd', lbl: [0.82, 0.61] }
+    ];
+    const SPAWN_XS = [[0.386, 0.552], [0.651, 0.510]];
+    const inXMask = (nx, ny) => (nx > 0.365 && nx < 0.410 && ny > 0.49 && ny < 0.61) || (nx > 0.630 && nx < 0.676 && ny > 0.46 && ny < 0.57);
+
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { realtime: { url: 'wss://ueevcuxammrjncdpbaqp.supabase.co/realtime/v1/websocket' } });
+    const canvas = document.getElementById('room'), ctx = canvas.getContext('2d');
+    const maskCanvas = document.createElement('canvas'), maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    const spotCanvas = document.createElement('canvas'), spotCtx = spotCanvas.getContext('2d');
+    maskCanvas.width = spotCanvas.width = canvas.width; maskCanvas.height = spotCanvas.height = canvas.height;
+
+    const mapImg = new Image(); mapImg.src = './virtualroommap.png';
+    const maskImg = new Image(); maskImg.src = './zonemask.png';
+    let maskReady = false, zoneAlphaCache = {}, zoneTops = {};
+    ZONES.forEach(z => zoneTops[z.id] = [z.lbl[0] * canvas.width, z.lbl[1] * canvas.height]);
+
+    const nameInput = document.getElementById('nameInput'), saveNameBtn = document.getElementById('saveNameBtn');
+    const chatInput = document.getElementById('chatInput'), sendChatBtn = document.getElementById('sendChatBtn');
+    const micBtn = document.getElementById('micBtn'), muteBtn = document.getElementById('muteBtn');
+    const lockBtn = document.getElementById('lockBtn'), dimBtn = document.getElementById('dimBtn'), statusEl = document.getElementById('status');
+
+    const myId = 'u-' + Math.random().toString(36).slice(2, 6);
+    let myName = localStorage.getItem('roomName') || myId;
+    nameInput.value = myName === myId ? '' : myName;
+
+    const spawnPt = idx => { const [nx, ny] = SPAWN_XS[idx % 2]; return [nx * canvas.width + (Math.random() - .5) * 18, ny * canvas.height + (Math.random() - .5) * 18]; };
+    const [sx, sy] = spawnPt(0);
+    const me = { id: myId, name: myName, x: sx, y: sy, color: `hsl(${Math.random()*360|0},75%,65%)`, msg: '', msgUntil: 0 };
+    const peers = {}, conns = {}, keys = {};
+    let localStream, audioCtx, micEnabled = false, muted = false, locked = false, spotlight = true, targetPos = null, spawned = false;
+    let lastSent = 0, lastSentX = me.x, lastSentY = me.y, pendingStop = false;
+
+    const matchZone = (r, g, b) => {
+      if (r > 235 && g > 235 && b > 235) return null;
+      let best = null, bestDist = 95 * 95;
+      for (const z of ZONES) { const d = (r - z.rgb[0]) ** 2 + (g - z.rgb[1]) ** 2 + (b - z.rgb[2]) ** 2; if (d < bestDist) { bestDist = d; best = z; } }
+      return best;
+    };
+
+    maskImg.onload = () => {
+      const w = maskCanvas.width, h = maskCanvas.height;
+      maskCtx.clearRect(0, 0, w, h); maskCtx.drawImage(maskImg, 0, 0, w, h);
+      const d = maskCtx.getImageData(0, 0, w, h).data, buckets = {}, bounds = {};
+      for (const z of ZONES) { buckets[z.id] = new Uint8ClampedArray(d.length); bounds[z.id] = { minY: h, sumX: 0, count: 0 }; }
+      for (let y = 0; y < h; y++) {
+        const ny = y / h;
+        for (let x = 0; x < w; x++) {
+          if (inXMask(x / w, ny)) continue;
+          const i = (y * w + x) * 4, z = matchZone(d[i], d[i + 1], d[i + 2]);
+          if (!z) continue;
+          const out = buckets[z.id]; out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255;
+          const bnd = bounds[z.id]; if (y < bnd.minY) bnd.minY = y; bnd.sumX += x; bnd.count++;
+        }
+      }
+      for (const z of ZONES) {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').putImageData(new ImageData(buckets[z.id], w, h), 0, 0);
+        zoneAlphaCache[z.id] = c;
+        const bnd = bounds[z.id]; if (bnd.count) zoneTops[z.id] = [bnd.sumX / bnd.count, Math.max(18, bnd.minY + 18)];
+      }
+      maskReady = true;
+    };
+
+    const getZone = u => {
+      if (!maskReady) return null;
+      const px = Math.max(0, Math.min(maskCanvas.width - 1, u.x | 0)), py = Math.max(0, Math.min(maskCanvas.height - 1, u.y | 0));
+      if (inXMask(px / maskCanvas.width, py / maskCanvas.height)) return null;
+      const [r, g, b] = maskCtx.getImageData(px, py, 1, 1).data;
+      return matchZone(r, g, b);
+    };
+
+    const canHear = (a, b) => {
+      const za = getZone(a), zb = getZone(b);
+      if (za && zb) return za.id === zb.id;
+      return Math.hypot(a.x - b.x, a.y - b.y) <= HEARING_RADIUS;
+    };
+    const calcGain = id => {
+      const p = peers[id]; if (!p) return 0;
+      const za = getZone(me), zb = getZone(p), d = Math.hypot(me.x - p.x, me.y - p.y);
+      if (za && zb) return za.id === zb.id ? 1 : 0;
+      if (za || zb) return Math.max(0.15, 1 - d / HEARING_RADIUS) * 0.4;
+      return d >= HEARING_RADIUS ? 0 : Math.pow(1 - d / HEARING_RADIUS, 1.5);
+    };
+
+    const isTyping = () => [nameInput, chatInput].includes(document.activeElement);
+    const setKey = (k, v) => { if (v) targetPos = null; keys[k] = v; };
+    window.addEventListener('keydown', e => { if (!isTyping()) setKey(e.key.toLowerCase(), true); });
+    window.addEventListener('keyup', e => { if (!isTyping()) setKey(e.key.toLowerCase(), false); });
+    window.addEventListener('pointerdown', () => { if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); });
+
+    lockBtn.onclick = () => { locked = !locked; lockBtn.textContent = locked ? 'Lock: On' : 'Lock: Off'; lockBtn.classList.toggle('on', locked); };
+    dimBtn.onclick = () => { spotlight = !spotlight; dimBtn.textContent = spotlight ? 'Spotlight: On' : 'Spotlight: Off'; dimBtn.classList.toggle('on', spotlight); };
+    muteBtn.onclick = () => { muted = !muted; localStream?.getAudioTracks().forEach(t => t.enabled = !muted); muteBtn.textContent = muted ? 'Muted' : 'Mute'; muteBtn.classList.toggle('muted', muted); };
+
+    const ch = sb.channel('cosy-room-map', { config: { presence: { key: myId } } });
+    const payloadMe = () => ({ id: myId, name: me.name, x: me.x | 0, y: me.y | 0, color: me.color });
+    const sendSignal = payload => ch.send({ type: 'broadcast', event: 'signal', payload: { from: myId, ...payload } });
+    const sendMove = force => {
+      const now = Date.now(), x = me.x | 0, y = me.y | 0;
+      if (!force && (now - lastSent < MOVE_MS || Math.hypot(x - lastSentX, y - lastSentY) < MIN_DELTA)) return;
+      lastSent = now; lastSentX = x; lastSentY = y; pendingStop = false;
+      ch.send({ type: 'broadcast', event: 'move', payload: payloadMe() });
+    };
+
+    function sendChat() { const txt = chatInput.value.trim(); if (!txt) return; me.msg = txt; me.msgUntil = Date.now() + 5000; ch.send({ type: 'broadcast', event: 'chat', payload: { from: myId, text: txt } }); chatInput.value = ''; }
+    sendChatBtn.onclick = sendChat;
+    chatInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') sendChat(); });
+    async function applyName() { myName = (nameInput.value.trim() || myId).slice(0, 16); me.name = myName; try { localStorage.setItem('roomName', myName); } catch {} await ch.track(payloadMe()); sendMove(true); }
+    saveNameBtn.onclick = applyName;
+    nameInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); applyName(); nameInput.blur(); } });
+    nameInput.addEventListener('change', applyName);
+    document.querySelectorAll('.pad button').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setKey(k, true); }; b.onpointerup = b.onpointercancel = () => setKey(k, false); });
+    canvas.onpointerdown = e => { if (locked) return; const r = canvas.getBoundingClientRect(); targetPos = { x: Math.max(18, Math.min(canvas.width - 18, (e.clientX - r.left) * canvas.width / r.width)), y: Math.max(18, Math.min(canvas.height - 18, (e.clientY - r.top) * canvas.height / r.height)) }; };
+
+    async function ensurePC(peerId, offer) {
+      if (!micEnabled || peerId === myId || conns[peerId]) return conns[peerId]?.pc;
+      const pc = new RTCPeerConnection(RTC_CONFIG); conns[peerId] = { pc, gain: null, state: 'new' };
+      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.onconnectionstatechange = () => { if (conns[peerId]) conns[peerId].state = pc.connectionState; };
+      pc.onicecandidate = e => e.candidate && sendSignal({ to: peerId, kind: 'candidate', candidate: e.candidate });
+      pc.ontrack = ({ streams: [s] }) => {
+        if (!s || !audioCtx) return;
+        const a = Object.assign(new Audio(), { srcObject: s, autoplay: true, muted: true });
+        const g = audioCtx.createGain(); g.gain.value = calcGain(peerId);
+        audioCtx.createMediaStreamSource(s).connect(g).connect(audioCtx.destination);
+        conns[peerId] = { pc, gain: g, audio: a, state: pc.connectionState };
+      };
+      if (offer) { await pc.setLocalDescription(await pc.createOffer()); sendSignal({ to: peerId, kind: 'offer', sdp: pc.localDescription }); }
+      return pc;
+    }
+    function dropPeer(id) { delete peers[id]; conns[id]?.gain?.disconnect(); conns[id]?.pc?.close(); delete conns[id]; }
+
+    ch.on('broadcast', { event: 'move' }, ({ payload: p }) => { if (p.id === myId) return; const cur = peers[p.id]; peers[p.id] = { id: p.id, name: p.name || p.id, x: cur?.x ?? p.x, y: cur?.y ?? p.y, tx: p.x, ty: p.y, color: p.color, msg: cur?.msg || '', msgUntil: cur?.msgUntil || 0 }; });
+    ch.on('broadcast', { event: 'chat' }, ({ payload: p }) => { const peer = peers[p?.from]; if (!peer || !canHear(me, peer)) return; peer.msg = p.text; peer.msgUntil = Date.now() + 5000; });
+    ch.on('broadcast', { event: 'signal' }, async ({ payload: p }) => {
+      if (!p || p.to !== myId || !micEnabled) return; const pc = conns[p.from]?.pc;
+      if (p.kind === 'offer') { const rpc = await ensurePC(p.from, false); await rpc.setRemoteDescription(p.sdp); await rpc.setLocalDescription(await rpc.createAnswer()); sendSignal({ to: p.from, kind: 'answer', sdp: rpc.localDescription }); }
+      else if (p.kind === 'answer' && pc) await pc.setRemoteDescription(p.sdp);
+      else if (p.kind === 'candidate' && p.candidate && pc) try { await pc.addIceCandidate(p.candidate); } catch {}
+    });
+    ch.on('presence', { event: 'sync' }, async () => {
+      const state = ch.presenceState(), ids = new Set(Object.keys(state));
+      if (!spawned) { [me.x, me.y] = spawnPt(ids.size); spawned = true; await ch.track(payloadMe()); sendMove(true); }
+      Object.keys(peers).forEach(id => !ids.has(id) && dropPeer(id));
+      for (const id of ids) {
+        if (id === myId) continue; const meta = state[id]?.[0] || {};
+        peers[id] ??= { id, name: meta.name || id, x: meta.x ?? me.x, y: meta.y ?? me.y, tx: meta.x ?? me.x, ty: meta.y ?? me.y, color: meta.color || '#9ca3af', msg: '', msgUntil: 0 };
+        if (meta.name) peers[id].name = meta.name;
+        if (micEnabled && myId < id && !conns[id]) await ensurePC(id, true);
+      }
+      const z = getZone(me), pcStates = Object.values(conns).map(c => c.state).join(',') || 'none';
+      statusEl.textContent = `${z ? z.name : 'Walkway'} • Users: ${ids.size} • RTC: ${pcStates}`;
+    });
+    ch.subscribe(async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
+
+    micBtn.onclick = async () => {
+      try {
+        audioCtx = new (AudioContext || webkitAudioContext)(); await audioCtx.resume();
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micEnabled = true; micBtn.textContent = 'Mic On'; micBtn.disabled = true; muteBtn.disabled = false;
+        for (const id of Object.keys(peers)) await ensurePC(id, myId < id);
+      } catch (e) { statusEl.textContent = 'Mic error: ' + e.message; }
+    };
+    addEventListener('pagehide', () => { Object.keys(conns).forEach(dropPeer); localStream?.getTracks().forEach(t => t.stop()); sb.removeChannel(ch); });
+
+    function drawMap(myZone) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (mapImg.complete && mapImg.naturalWidth) ctx.drawImage(mapImg, 0, 0, canvas.width, canvas.height);
+      if (spotlight && maskReady) {
+        spotCtx.globalCompositeOperation = 'source-over'; spotCtx.clearRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.fillStyle = 'rgba(7, 10, 16, 0.62)'; spotCtx.fillRect(0, 0, spotCanvas.width, spotCanvas.height);
+        spotCtx.globalCompositeOperation = 'destination-out';
+        if (myZone && zoneAlphaCache[myZone.id]) spotCtx.drawImage(zoneAlphaCache[myZone.id], 0, 0);
+        else { spotCtx.beginPath(); spotCtx.arc(me.x, me.y, HEARING_RADIUS * 1.1, 0, Math.PI * 2); spotCtx.fill(); }
+        ctx.drawImage(spotCanvas, 0, 0);
+      }
+      ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+      for (const z of ZONES) {
+        const [x, y] = zoneTops[z.id], active = myZone?.id === z.id, w = ctx.measureText(z.name).width + 18;
+        ctx.fillStyle = active ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.68)';
+        ctx.beginPath(); ctx.roundRect(x - w / 2, y - 13, w, 20, 8); ctx.fill();
+        ctx.fillStyle = active ? '#fff' : z.c; ctx.fillText(z.name, x, y + 1);
+      }
+    }
+
+    function drawUser(u, isMe, inZone) {
+      if (isMe && !inZone) { ctx.beginPath(); ctx.arc(u.x, u.y, HEARING_RADIUS, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.setLineDash([6, 6]); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.beginPath(); ctx.arc(u.x, u.y, 14, 0, Math.PI * 2); ctx.fillStyle = u.color; ctx.fill(); ctx.lineWidth = isMe ? 3 : 2; ctx.strokeStyle = isMe ? '#fff' : '#0f172a'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center'; ctx.fillText(isMe ? `${u.name} (You)` : u.name, u.x, u.y - 20);
+      if (u.msg && Date.now() < u.msgUntil) { ctx.fillStyle = 'rgba(15,23,42,.92)'; ctx.fillRect(u.x - 68, u.y - 48, 136, 19); ctx.fillStyle = '#fde68a'; ctx.fillText(u.msg.slice(0, 22), u.x, u.y - 35); }
+    }
+
+    (function loop() {
+      const sp = 4.2, active = !locked && ['arrowup','w','arrowdown','s','arrowleft','a','arrowright','d'].some(k => keys[k]);
+      let moved = false;
+      if (!locked) {
+        if (keys.arrowup || keys.w) { me.y -= sp; moved = true; }
+        if (keys.arrowdown || keys.s) { me.y += sp; moved = true; }
+        if (keys.arrowleft || keys.a) { me.x -= sp; moved = true; }
+        if (keys.arrowright || keys.d) { me.x += sp; moved = true; }
+        if (!active && targetPos) { const dx = targetPos.x - me.x, dy = targetPos.y - me.y, d = Math.hypot(dx, dy); if (d > 4) { me.x += dx / d * Math.min(sp, d); me.y += dy / d * Math.min(sp, d); moved = true; } else targetPos = null; }
+      }
+      me.x = Math.max(18, Math.min(canvas.width - 18, me.x)); me.y = Math.max(18, Math.min(canvas.height - 18, me.y));
+      if (moved) { pendingStop = true; sendMove(false); } else if (pendingStop) sendMove(true);
+
+      const myZone = getZone(me);
+      drawMap(myZone);
+      for (const p of Object.values(peers)) {
+        p.x += (p.tx - p.x) * 0.2; p.y += (p.ty - p.y) * 0.2;
+        if (canHear(me, p)) { ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(p.x, p.y); ctx.strokeStyle = 'rgba(110,231,183,.75)'; ctx.lineWidth = 2.5; ctx.stroke(); }
+        drawUser(p, false, !!getZone(p));
+      }
+      if (audioCtx) { for (const [id, c] of Object.entries(conns)) c.gain?.gain.setTargetAtTime(calcGain(id), audioCtx.currentTime, 0.04); }
+      drawUser(me, true, !!myZone);
+      requestAnimationFrame(loop);
+    })();
+  </script>
 </body>
 </html>
