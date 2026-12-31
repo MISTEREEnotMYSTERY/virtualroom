@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Virtual Room Map</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
+  <script src="gate.js"></script>
   <style>
     body{margin:0;background:#0d1117;color:#f5f2eb;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:8px}
     .bar,.pad{display:flex;gap:8px;align-items:center;font-size:14px;color:#cbd5e1;flex-wrap:wrap;justify-content:center;position:relative;z-index:10}
@@ -203,7 +204,7 @@
       const z = getZone(me), pcStates = Object.values(conns).map(c => c.state).join(',') || 'none';
       statusEl.textContent = `${z ? z.name : 'Walkway'} • Users: ${ids.size} • RTC: ${pcStates}`;
     });
-    ch.subscribe(async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
+    roomGate(sb, ch, async s => { if (s === 'SUBSCRIBED') { await ch.track(payloadMe()); sendMove(true); } });
 
     micBtn.onclick = async () => {
       try {
